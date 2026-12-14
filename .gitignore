@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.db
+*.db-wal
+*.db-shm
+*.local.json
+.env
+.env.*
+*secret*
+*token*
+ag_runtime_bridge.json
+.pytest_cache/
+.mypy_cache/
+.scratch/

@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent Cockpit · 智能体总控台</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cockpit-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" id="brand-icon" aria-hidden="true"></span>
+          <span class="brand-title">智能体总控台</span>
+        </div>
+
+        <div class="status-pill" id="sse-status" role="status" aria-live="polite" title="实时流状态">
+          <span class="status-dot is-connecting" aria-hidden="true"></span>
+          <span class="status-text">连接中</span>
+        </div>
+
+        <button
+          type="button"
+          class="brain-indicator"
+          id="primary-brain-pill"
+          title="点击前往三池热切换"
+        >
+          <span class="brain-indicator-icon" id="brain-pill-icon" aria-hidden="true"></span>
+          <span class="brain-indicator-text">主脑: 读取中…</span>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="btn-proactive-scan" aria-label="主动巡检" title="主动巡检">
+          <span class="btn-icon" id="icon-scan" aria-hidden="true"></span>
+          <span class="btn-label">主动巡检</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-icon-only"
+          id="btn-theme-toggle"
+          aria-label="切换浅色/深色主题"
+          title="切换浅色/深色主题"
+        >
+          <span class="btn-icon" id="icon-theme" aria-hidden="true"></span>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-secondary mobile-only"
+          id="btn-assistant-drawer"
+          aria-label="打开总助理对话"
+          title="总助理"
+          aria-expanded="false"
+          aria-controls="assistant-dock"
+        >
+          <span class="btn-icon" id="icon-assistant-toggle" aria-hidden="true"></span>
+          <span class="btn-label" id="btn-assistant-drawer-label">总助理</span>
+        </button>
+
+        <button type="button" class="btn btn-primary" id="btn-new-task" aria-label="新建并派发任务">
+          <span class="btn-icon" id="icon-new-task" aria-hidden="true"></span>
+          <span class="btn-label">新建并派发任务</span>
+          <span class="btn-label-compact" aria-hidden="true">新建</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Compact Top Tabs for Tablet / Mobile (<= 1080px) -->
+    <nav class="mobile-tabs" aria-label="主视图切换">
+      <button type="button" class="mobile-tab is-active" data-view="overview"><span class="tab-label-full">总览与待拍板</span><span class="tab-label-short">总览</span></button>
+      <button type="button" class="mobile-tab" data-view="tasks"><span class="tab-label-full">任务看板</span><span class="tab-label-short">看板</span></button>
+      <button type="button" class="mobile-tab" data-view="fleet"><span class="tab-label-full">主脑与执行手</span><span class="tab-label-short">三池</span></button>
+      <button type="button" class="mobile-tab" data-view="memory"><span class="tab-label-full">灵魂与记忆</span><span class="tab-label-short">记忆</span></button>
+    </nav>
+
+    <!-- 3-Column Workspace -->
+    <div class="workspace-grid">
+      <!-- Left Navigation Rail (236px) -->
+      <aside class="left-rail" aria-label="主导航与舰队概览">
+        <nav class="rail-nav">
+          <button type="button" class="nav-item is-active" data-view="overview">
+            <span class="nav-icon" data-icon="inbox" aria-hidden="true"></span>
+            <span class="nav-label">总览与待拍板</span>
+            <span class="nav-count" id="nav-count-proactive" hidden>0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="tasks">
+            <span class="nav-icon" data-icon="kanban" aria-hidden="true"></span>
+            <span class="nav-label">任务看板</span>
+            <span class="nav-count" id="nav-count-tasks" hidden>0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="fleet">
+            <span class="nav-icon" data-icon="cpu" aria-hidden="true"></span>
+            <span class="nav-label">主脑与执行手</span>
+          </button>
+          <button type="button" class="nav-item" data-view="memory">
+            <span class="nav-icon" data-icon="compass" aria-hidden="true"></span>
+            <span class="nav-label">灵魂与交接记忆</span>
+          </button>
+        </nav>
+
+        <div class="rail-footer" id="rail-fleet-summary">
+          <div class="rail-footer-title">三池运行状态</div>
+          <div class="rail-health-list" id="rail-health-list">
+            <div class="rail-health-row">
+              <span>主脑池</span>
+              <span class="tabular" id="rail-brains-count">--</span>
+            </div>
+            <div class="rail-health-row">
+              <span>执行手</span>
+              <span class="tabular" id="rail-hands-count">--</span>
+            </div>
+            <div class="rail-health-row">
+              <span>通知渠道</span>
+              <span class="tabular" id="rail-channels-count">--</span>
+            </div>
+          </div>
+          <button type="button" class="btn btn-quiet btn-full" id="btn-rail-fleet">管理三池热切换</button>
+        </div>
+      </aside>
+
+      <!-- Center Scrollable Workspace -->
+      <main class="center-scroll" id="center-main" tabindex="-1">
+        <div id="global-error-banner" class="inline-alert is-error" role="alert" hidden></div>
+
+        <!-- VIEW 1: Overview & Proactive Triage -->
+        <section class="view-panel" id="view-overview" aria-labelledby="heading-overview">
+          <div class="view-header">
+            <h1 class="view-title" id="heading-overview">总览与待拍板</h1>
+          </div>
+
+          <!-- Priority 1: What Needs Me -->
+          <section class="section-block" aria-labelledby="heading-proactive">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2 class="section-title" id="heading-proactive">主动待拍板</h2>
+                <span class="count-pill tabular" id="proactive-open-count">0</span>
+              </div>
+              <button type="button" class="btn btn-quiet btn-sm" id="btn-overview-scan">
+                <span class="btn-icon" data-icon="radar" aria-hidden="true"></span>
+                <span class="btn-label">立即主动巡检</span>
+              </button>
+            </div>
+            <div id="proactive-list" class="proactive-grid"></div>
+          </section>
+
+          <!-- Priority 2: Live Tasks & Process Stream -->
+          <section class="section-block" aria-labelledby="heading-live-ops">
+            <div class="section-head">
+              <h2 class="section-title" id="heading-live-ops">实时任务与过程流</h2>
+              <button type="button" class="btn btn-quiet btn-sm" id="btn-goto-tasks">查看全部任务</button>
+            </div>
+            <div class="overview-split">
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <span class="panel-box-title">活跃与需关注任务</span>
+                  <span class="count-pill tabular" id="overview-tasks-count">0</span>
+                </div>
+                <div class="panel-box-body" id="overview-tasks-list"></div>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <span class="panel-box-title">全局实时事件流（0 算力 SSE）</span>
+                  <span class="count-pill tabular" id="overview-events-count">0</span>
+                </div>
+                <div class="event-stream-list" id="global-event-stream" aria-live="polite"></div>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 2: Tasks Kanban & List -->
+        <section class="view-panel" id="view-tasks" aria-labelledby="heading-tasks" hidden>
+          <div class="view-header">
+            <h1 class="view-title" id="heading-tasks">任务看板</h1>
+            <div class="view-header-actions">
+              <div class="segmented" role="group" aria-label="看板视图切换">
+                <button type="button" class="seg-btn is-active" data-task-mode="kanban" id="btn-mode-kanban" aria-pressed="true">
+                  <span class="btn-icon" data-icon="kanban" aria-hidden="true"></span>
+                  <span>看板</span>
+                </button>
+                <button type="button" class="seg-btn" data-task-mode="list" id="btn-mode-list" aria-pressed="false">
+                  <span class="btn-icon" data-icon="list" aria-hidden="true"></span>
+                  <span>列表</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="filter-toolbar">
+            <div class="filter-pills" id="task-status-filters" role="group" aria-label="按任务状态筛选">
+              <button type="button" class="filter-pill is-active" data-status="all">全部</button>
+              <button type="button" class="filter-pill" data-status="pending">待处理/审批</button>
+              <button type="button" class="filter-pill" data-status="in_progress">进行中</button>
+              <button type="button" class="filter-pill" data-status="review">待验收</button>
+              <button type="button" class="filter-pill" data-status="blocked">阻塞</button>
+              <button type="button" class="filter-pill" data-status="done">已交付</button>
+            </div>
+            <label class="search-field">
+              <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+              <input
+                type="search"
+                id="task-search-input"
+                placeholder="搜索任务 ID、标题或执行手…"
+                aria-label="搜索任务"
+              >
+            </label>
+          </div>
+
+          <div id="tasks-container" class="tasks-container"></div>
+        </section>
+
+        <!-- VIEW 3: Fleet & Hot-Swap Pools -->
+        <section class="view-panel" id="view-fleet" aria-labelledby="heading-fleet" hidden>
+          <div class="view-header">
+            <h1 class="view-title" id="heading-fleet">主脑与执行手（三池热切换）</h1>
+            <div class="view-header-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-fleet-refresh">
+                <span class="btn-icon" data-icon="refresh" aria-hidden="true"></span>
+                <span class="btn-label">刷新状态</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="fleet-feedback" class="inline-alert" role="status" hidden></div>
+
+          <!-- Brains Pool -->
+          <section class="section-block" aria-labelledby="heading-brains">
+            <div class="section-head">
+              <h2 class="section-title" id="heading-brains">主脑池（Brains）</h2>
+              <div class="mode-control">
+                <label for="brain-mode-select" class="mode-label">协作模式</label>
+                <select id="brain-mode-select" class="select-input">
+                  <option value="auto">auto（自动路由）</option>
+                  <option value="single">single（单主脑）</option>
+                  <option value="dual_review">dual_review（双脑复核）</option>
+                  <option value="council">council（多脑会审）</option>
+                </select>
+              </div>
+            </div>
+            <div id="brains-grid" class="pool-grid"></div>
+          </section>
+
+          <!-- Antigravity Live Conversations -->
+          <section class="section-block" aria-labelledby="heading-conversations">
+            <div class="section-head">
+              <div class="section-title-group">
+                <h2 class="section-title" id="heading-conversations">Antigravity 实时对话监视器</h2>
+                <span class="status-badge" id="conversations-shell-badge">检测中</span>
+              </div>
+              <button type="button" class="btn btn-quiet btn-sm" id="btn-refresh-conversations">
+                <span class="btn-icon" data-icon="refresh" aria-hidden="true"></span>
+                <span class="btn-label">刷新对话</span>
+              </button>
+            </div>
+            <div id="conversations-list" class="conversations-list"></div>
+          </section>
+
+          <!-- Hands & Channels Pools -->
+          <section class="section-block" aria-labelledby="heading-hands-channels">
+            <div class="overview-split">
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <h2 class="panel-box-title" id="heading-hands-channels">执行手池（Hands）</h2>
+                </div>
+                <div id="hands-list" class="toggle-list"></div>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <h2 class="panel-box-title">渠道池（Channels）</h2>
+                </div>
+                <div id="channels-list" class="toggle-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Bus Sweep -->
+          <section class="section-block" aria-labelledby="heading-bus-sweep">
+            <div class="section-head">
+              <h2 class="section-title" id="heading-bus-sweep">闭环总线巡检</h2>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-bus-dry-run">预览巡检 (Dry Run)</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-bus-sweep">执行闭环巡检</button>
+              </div>
+            </div>
+            <div id="bus-sweep-result" class="panel-box panel-pad">
+              <p class="muted-copy">点击“预览巡检”或“执行闭环巡检”，检查交换区超时、未闭环任务与回执同步。</p>
+            </div>
+          </section>
+        </section>
+
+        <!-- VIEW 4: Assistant Soul & Handoff Memory -->
+        <section class="view-panel" id="view-memory" aria-labelledby="heading-memory" hidden>
+          <div class="view-header">
+            <h1 class="view-title" id="heading-memory">灵魂与交接记忆</h1>
+            <div class="view-header-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-memory-refresh">
+                <span class="btn-icon" data-icon="refresh" aria-hidden="true"></span>
+                <span class="btn-label">同步记忆库</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="memory-feedback" class="inline-alert" role="status" hidden></div>
+
+          <!-- Soul Boot Card -->
+          <section class="section-block" aria-labelledby="heading-soul">
+            <div class="section-head">
+              <h2 class="section-title" id="heading-soul">共享灵魂引导卡</h2>
+              <span class="status-badge" id="memory-db-badge">检测中</span>
+            </div>
+            <div id="soul-card" class="panel-box panel-pad"></div>
+          </section>
+
+          <!-- Save Handoff Form -->
+          <section class="section-block" aria-labelledby="heading-handoff-form">
+            <div class="section-head">
+              <h2 class="section-title" id="heading-handoff-form">保存跨会话交接（Handoff）</h2>
+            </div>
+            <form id="handoff-form" class="panel-box panel-pad form-grid">
+              <div class="form-row-2">
+                <label class="field">
+                  <span class="field-label">项目 / 工作区</span>
+                  <input type="text" id="handoff-project" name="project" required placeholder="例如：agent-cockpit">
+                </label>
+                <label class="field">
+                  <span class="field-label">当前目标</span>
+                  <input type="text" id="handoff-goal" name="goal" required placeholder="本阶段需要达成的目标">
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">下一步交接指令</span>
+                <input type="text" id="handoff-next" name="next_step" required placeholder="新会话或新主脑接手后应立即执行的步骤">
+              </label>
+              <div class="form-row-2">
+                <label class="field">
+                  <span class="field-label">已完成事项（可选，每行一条）</span>
+                  <textarea id="handoff-completed" name="completed" rows="2" placeholder="已验证通过的产物或改动"></textarea>
+                </label>
+                <label class="field">
+                  <span class="field-label">遗留问题 / 注意事项（可选，每行一条）</span>
+                  <textarea id="handoff-issues" name="open_issues" rows="2" placeholder="待解决的阻塞、环境变量或边界风险"></textarea>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="btn-save-handoff">
+                  <span class="btn-label">保存跨会话交接</span>
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Work Memories & Handoffs Timeline -->
+          <section class="section-block" aria-labelledby="heading-memory-records">
+            <div class="overview-split">
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <h2 class="panel-box-title" id="heading-memory-records">工作记忆（Work Memories）</h2>
+                  <span class="count-pill tabular" id="memories-count">0</span>
+                </div>
+                <div class="panel-subbar">
+                  <input type="search" id="memory-search-input" class="input-compact" placeholder="按内容、项目或类别检索…" aria-label="检索工作记忆">
+                  <select id="memory-kind-filter" class="select-compact" aria-label="按记忆类别筛选">
+                    <option value="all">全部类别</option>
+                  </select>
+                </div>
+                <div id="work-memories-list" class="panel-box-body"></div>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-box-head">
+                  <h2 class="panel-box-title">交接时间线（Handoffs）</h2>
+                  <span class="count-pill tabular" id="handoffs-count">0</span>
+                </div>
+                <div id="handoffs-list" class="panel-box-body"></div>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+
+      <!-- Right Persistent Dock: Assistant (380px) -->
+      <aside class="assistant-dock" id="assistant-dock" aria-label="总助理对话栏">
+        <div class="dock-head">
+          <div class="dock-identity">
+            <div class="dock-title-row">
+              <span class="dock-name" id="assistant-name-title">总助理</span>
+              <span class="status-badge is-info" id="assistant-role-badge">Chief Assistant</span>
+            </div>
+            <div class="dock-subtitle" id="assistant-brain-subtitle">共享灵魂库 · 当前算力: 读取中…</div>
+          </div>
+          <button
+            type="button"
+            class="btn btn-icon-only mobile-only"
+            id="btn-close-assistant-drawer"
+            aria-label="关闭总助理对话栏"
+          >
+            <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="chat-stream" id="chat-stream" aria-live="polite"></div>
+
+        <div class="dock-footer">
+          <div class="quick-chips" role="group" aria-label="助理快捷指令">
+            <button type="button" class="chip-btn" data-prompt="请汇报当前全局进度、活跃任务和三池状态。">汇报全局进度</button>
+            <button type="button" class="chip-btn" data-prompt="请执行巡检并帮我找出当前需要我拍板的事项。">巡检并发现待拍板项</button>
+            <button type="button" class="chip-btn" data-prompt="列出当前所有阻塞或待验收任务，并给出解除建议。">查看阻塞任务</button>
+            <button type="button" class="chip-btn" data-prompt="请帮我整理并保存一份当前阶段的跨会话交接摘要。">保存当前交接</button>
+          </div>
+
+          <form id="chat-form" class="composer">
+            <textarea
+              id="chat-input"
+              rows="2"
+              placeholder="向总助理下达指令或提问…（Enter 发送，Shift+Enter 换行）"
+              aria-label="给总助理发送消息"
+            ></textarea>
+            <div class="composer-bar">
+              <span class="composer-hint">自动路由：Tier-0 / 本地 / 当前主脑</span>
+              <button type="submit" class="btn btn-primary btn-send" id="btn-chat-send">
+                <span class="btn-icon" id="icon-chat-send" aria-hidden="true"></span>
+                <span class="btn-label">发送</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Backdrop for Drawers & Modals -->
+  <div class="backdrop" id="ui-backdrop" hidden></div>
+
+  <!-- Slide-over Task Detail & Process Stream Drawer -->
+  <aside
+    class="task-drawer"
+    id="task-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawer-task-title"
+    hidden
+  >
+    <div class="drawer-head">
+      <div class="drawer-head-meta">
+        <span class="mono-id tabular" id="drawer-task-id">TASK</span>
+        <span class="status-badge" id="drawer-task-risk">L1</span>
+      </div>
+      <button type="button" class="btn btn-icon-only" id="btn-close-drawer" aria-label="关闭任务详情">
+        <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
+      </button>
+    </div>
+
+    <div class="drawer-body" id="drawer-body">
+      <h2 class="drawer-title" id="drawer-task-title">任务详情</h2>
+
+      <div class="drawer-controls">
+        <label class="field-inline">
+          <span>状态</span>
+          <select id="drawer-status-select" class="select-input">
+            <option value="pending">待处理/审批</option>
+            <option value="in_progress">进行中</option>
+            <option value="review">待验收</option>
+            <option value="blocked">阻塞</option>
+            <option value="done">已交付</option>
+          </select>
+        </label>
+        <div class="field-inline">
+          <span>执行手</span>
+          <strong id="drawer-task-hand">--</strong>
+        </div>
+      </div>
+
+      <div class="drawer-spawn-bar">
+        <select id="drawer-spawn-model" class="select-compact" aria-label="选择新建对话模型">
+          <option value="flash">flash（轻骑手）</option>
+          <option value="pro">pro（深度推理）</option>
+        </select>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-drawer-spawn">
+          <span class="btn-icon" data-icon="terminal" aria-hidden="true"></span>
+          <span class="btn-label">自动新建 Antigravity 对话执行</span>
+        </button>
+      </div>
+      <div id="drawer-spawn-info" class="inline-note" hidden></div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-title">检查清单</div>
+        <div id="drawer-checklist" class="checklist-box"></div>
+      </div>
+
+      <div class="drawer-section" id="drawer-notes-section">
+        <div class="drawer-section-title">备注 / 要求</div>
+        <p id="drawer-notes" class="drawer-notes"></p>
+      </div>
+
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <div class="drawer-section-title">实时过程流（Live Process Stream）</div>
+          <button type="button" class="btn btn-quiet btn-xs" id="btn-refresh-task-events">刷新</button>
+        </div>
+        <div id="drawer-events" class="task-events-list"></div>
+
+        <form id="drawer-event-form" class="append-event-form">
+          <input
+            type="text"
+            id="drawer-event-input"
+            placeholder="追加人工备注或执行步骤记录…"
+            aria-label="追加步骤记录"
+            required
+          >
+          <button type="submit" class="btn btn-secondary btn-sm" id="btn-append-event">
+            <span class="btn-label">记录步骤</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Create & Dispatch Task Modal -->
+  <div
+    class="modal"
+    id="create-task-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modal-create-title"
+    hidden
+  >
+    <div class="modal-head">
+      <h2 class="modal-title" id="modal-create-title">新建并派发任务</h2>
+      <button type="button" class="btn btn-icon-only" id="btn-close-modal" aria-label="关闭弹窗">
+        <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
+      </button>
+    </div>
+
+    <form id="create-task-form" class="modal-body">
+      <div id="create-task-error" class="inline-alert is-error" role="alert" hidden></div>
+
+      <label class="field">
+        <span class="field-label">任务标题</span>
+        <input type="text" id="create-title" name="title" required placeholder="清晰描述需要完成的结果">
+      </label>
+
+      <div class="form-row-2">
+        <label class="field">
+          <span class="field-label">风险等级</span>
+          <select id="create-risk" name="risk">
+            <option value="L1">L1 · 低风险（常规执行）</option>
+            <option value="L2">L2 · 中风险（需核对/复核）</option>
+            <option value="L3">L3 · 高风险（需拍板/不可逆）</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">指派执行手</span>
+          <select id="create-hand" name="hand"></select>
+        </label>
+      </div>
+
+      <label class="field">
+        <span class="field-label">检查清单（换行或分号分隔）</span>
+        <textarea id="create-checklist" name="checklist" rows="3" placeholder="例如：&#10;完成接口联调&#10;通过单元测试"></textarea>
+      </label>
+
+      <label class="field">
+        <span class="field-label">备注 / 要求</span>
+        <textarea id="create-notes" name="notes" rows="2" placeholder="上下文说明、约束或交付标准"></textarea>
+      </label>
+
+      <div class="spawn-option-box">
+        <label class="checkbox-label">
+          <input type="checkbox" id="create-auto-spawn" name="auto_spawn" checked>
+          <span>创建后自动新建独立 Antigravity 对话执行</span>
+        </label>
+        <label class="field-inline">
+          <span>模型</span>
+          <select id="create-model" name="model" class="select-compact">
+            <option value="flash">flash</option>
+            <option value="pro">pro</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-modal">取消</button>
+        <button type="submit" class="btn btn-primary" id="btn-submit-task">
+          <span class="btn-label">创建并派发</span>
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/static/icons.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
