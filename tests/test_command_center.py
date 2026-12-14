@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -275,6 +276,7 @@ class CommandCenterIntegrationTest(unittest.TestCase):
         code, health = self._req("GET", "/api/health")
         self.assertEqual(code, 200)
         self.assertTrue(health["ok"])
+        self.assertEqual(health["runtime_mode"], "full_stack")
         self.assertTrue(health["company_home_found"])
         self.assertTrue(health["memory_db_found"])
 
@@ -730,6 +732,263 @@ class CommandCenterIntegrationTest(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
             mock_thread.join(timeout=1.5)
+
+    def _req_url(self, base_url: str, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{base_url}{path}", data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                raw = resp.read().decode("utf-8")
+                return resp.status, json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read().decode("utf-8")
+                return exc.code, json.loads(raw)
+            finally:
+                exc.close()
+
+    def test_09_standalone_mode_full_crud_without_company_os(self) -> None:
+        standalone_cfg = CommandCenterConfig.load(
+            company_home=self.root / "missing-company-os",
+            memory_db=self.root / "missing-memory.db",
+            data_db=self.root / "standalone_command_center.db",
+            host="127.0.0.1",
+            port=0,
+        )
+        self.assertIsNone(standalone_cfg.company_home)
+        self.assertIsNone(standalone_cfg.memory_db_path)
+
+        ctx = CommandCenterContext(standalone_cfg, watch_interval=0)
+        srv = CommandCenterHTTPServer(("127.0.0.1", 0), ctx)
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            code, health = self._req_url(base_url, "GET", "/api/health")
+            self.assertEqual(code, 200)
+            self.assertEqual(health["runtime_mode"], "standalone")
+            self.assertFalse(health["company_home_found"])
+            self.assertFalse(health["memory_db_found"])
+
+            code, snap = self._req_url(base_url, "GET", "/api/snapshot")
+            self.assertEqual(code, 200)
+            self.assertEqual(snap["pools"]["mode"], "standalone")
+            self.assertTrue(snap["pools"]["available"])
+            self.assertEqual(snap["pools"]["primary_brain"], "google_gemini")
+            self.assertTrue(snap["memory"]["soul"]["db_connected"])
+            self.assertEqual(snap["memory"]["soul"]["connection_label"], "本地独立记忆库 (Standalone)")
+
+            # Standalone task CRUD + 1-based checklist toggle + status normalization
+            code, created = self._req_url(
+                base_url,
+                "POST",
+                "/api/tasks",
+                {
+                    "title": "独立模式任务测试",
+                    "risk": "L1",
+                    "hand": "local_agent",
+                    "checklist": ["步骤A", "步骤B"],
+                },
+            )
+            self.assertEqual(code, 201)
+            tid = created["task"]["id"]
+            self.assertTrue(tid.startswith("TASK-"))
+            self.assertEqual(created["task"]["status"], "queued")
+
+            code, p1 = self._req_url(
+                base_url,
+                "PATCH",
+                f"/api/tasks/{tid}",
+                {"status": "in_progress", "check_index": 1, "note": "推进中"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(p1["task"]["status"], "in_progress")
+            self.assertTrue(p1["task"]["checklist"][0]["done"])
+
+            # Toggle item 1 off, then item 2 on, and normalize done -> delivered
+            code, p2 = self._req_url(
+                base_url,
+                "PATCH",
+                f"/api/tasks/{tid}",
+                {"check_index": 1},
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(p2["task"]["checklist"][0]["done"])
+
+            code, p3 = self._req_url(
+                base_url,
+                "PATCH",
+                f"/api/tasks/{tid}",
+                {"status": "done", "check_index": 2, "note": "完成"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(p3["task"]["status"], "delivered")
+            self.assertTrue(p3["task"]["checklist"][1]["done"])
+
+            # Standalone pools guards & primary switch
+            code, guard_res = self._req_url(
+                base_url,
+                "POST",
+                "/api/pools/toggle",
+                {"pool": "brains", "id": "google_gemini", "enabled": False},
+            )
+            self.assertEqual(code, 409)
+
+            code, claude_guard = self._req_url(
+                base_url,
+                "POST",
+                "/api/pools/toggle",
+                {"pool": "hands", "id": "claude_auto", "enabled": True},
+            )
+            self.assertEqual(code, 409)
+
+            code, pri_res = self._req_url(
+                base_url,
+                "POST",
+                "/api/pools/primary",
+                {"brain_id": "claude_brain"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(pri_res["result"]["primary_brain"], "claude_brain")
+            self.assertEqual(pri_res["result"]["effective_brain_mode"], "dual_review")
+
+            # Standalone bus sweep returns clean standalone payload
+            code, sweep = self._req_url(base_url, "POST", "/api/bus/sweep", {"dry_run": True})
+            self.assertEqual(code, 200)
+            self.assertEqual(sweep["mode"], "standalone")
+            self.assertEqual(sweep["scanned_files"], 0)
+            self.assertIn("Standalone", sweep["summary"])
+
+            # Standalone handoff atomically closes previous open handoff
+            code, h1 = self._req_url(
+                base_url,
+                "POST",
+                "/api/memory/handoff",
+                {"project": "global", "goal": "第一轮目标", "next_step": "进入第二轮"},
+            )
+            self.assertEqual(code, 201)
+            self.assertEqual(h1["handoff"]["status"], "open")
+
+            code, h2 = self._req_url(
+                base_url,
+                "POST",
+                "/api/memory/handoff",
+                {"project": "global", "goal": "第二轮目标", "next_step": "交付发布"},
+            )
+            self.assertEqual(code, 201)
+            code, mem = self._req_url(base_url, "GET", "/api/memory")
+            self.assertEqual(code, 200)
+            self.assertEqual(len(mem["handoffs"]), 2)
+            self.assertEqual(mem["handoffs"][0]["status"], "open")
+            self.assertEqual(mem["handoffs"][1]["status"], "closed")
+
+            # Standalone chat creates task and queries status without external scripts
+            code, chat_create = self._req_url(
+                base_url,
+                "POST",
+                "/api/chat",
+                {"message": "新建任务：独立对话建档验证 L1"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(chat_create["engine"], "tier0_tasks")
+            self.assertTrue(chat_create["task_created"]["id"].startswith("TASK-"))
+
+            code, chat_status = self._req_url(
+                base_url,
+                "POST",
+                "/api/chat",
+                {"message": "看看当前状态"},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(chat_status["engine"], "tier0_status")
+            self.assertIn("claude_brain", chat_status["reply"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            ctx.shutdown()
+            thread.join(timeout=2.0)
+
+    def test_10_attachment_upload_preview_and_chat_binding(self) -> None:
+        # 1x1 transparent PNG
+        png_b64 = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+            "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        png_bytes = base64.b64decode(png_b64)
+
+        # Reject disallowed .exe extension
+        code, bad_ext = self._req(
+            "POST",
+            "/api/attachments",
+            {
+                "filename": "payload.exe",
+                "mime_type": "application/octet-stream",
+                "data_base64": base64.b64encode(b"MZ").decode("ascii"),
+            },
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("Unsupported", bad_ext["error"])
+
+        # Upload valid PNG with data URL prefix and path-like filename
+        code, up = self._req(
+            "POST",
+            "/api/attachments",
+            {
+                "filename": "../../tmp/截图 测试.png",
+                "mime_type": "image/png",
+                "data_base64": f"data:image/png;base64,{png_b64}",
+            },
+        )
+        self.assertEqual(code, 201)
+        self.assertTrue(up["ok"])
+        att = up["attachment"]
+        self.assertTrue(att["is_image"])
+        self.assertEqual(att["original_name"], "截图 测试.png")
+        self.assertEqual(att["size_bytes"], len(png_bytes))
+        self.assertTrue(Path(att["saved_path"]).is_file())
+        self.assertEqual(Path(att["saved_path"]).read_bytes(), png_bytes)
+
+        # Fetch attachment preview and verify exact bytes + security header
+        req = urllib.request.Request(f"{self.base_url}{att['preview_url']}", method="GET")
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("image/png", resp.getheader("Content-Type") or "")
+            self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp.read(), png_bytes)
+
+        # Attachment-only chat message (empty text) defaults cleanly
+        self.ctx.db.set_provider_limit("ollama", 60, "test_cooldown")
+        code, chat_only_att = self._req(
+            "POST",
+            "/api/chat",
+            {"message": "", "attachments": [att]},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(chat_only_att["user_message"]["content"], "已发送附件，请记录并待命处理。")
+        self.assertEqual(len(chat_only_att["user_message"]["attachments"]), 1)
+        self.assertIn(att["saved_path"], chat_only_att["reply"])
+
+        # Chat task creation with attachment binds saved_path into task note
+        code, chat_task = self._req(
+            "POST",
+            "/api/chat",
+            {
+                "message": "新建任务：分析截图异常 L1",
+                "attachments": [att],
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(chat_task["engine"], "tier0_tasks")
+        created_tid = chat_task["task_created"]["id"]
+
+        code, snap = self._req("GET", "/api/snapshot")
+        self.assertEqual(code, 200)
+        linked_task = next(t for t in snap["tasks"] if t["id"] == created_tid)
+        self.assertIn(att["saved_path"], linked_task["history"][0]["note"])
+        persisted_user_msgs = [m for m in snap["chat_messages"] if m["role"] == "user" and m.get("attachments")]
+        self.assertGreaterEqual(len(persisted_user_msgs), 2)
+        self.assertEqual(persisted_user_msgs[-1]["attachments"][0]["filename"], att["filename"])
 
 
 if __name__ == "__main__":

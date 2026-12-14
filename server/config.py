@@ -203,6 +203,7 @@ class CommandCenterConfig:
     bus_state_path: Path | None
     memory_db_path: Path | None
     command_center_db_path: Path
+    attachments_dir: Path
     web_dir: Path
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
@@ -258,6 +259,11 @@ class CommandCenterConfig:
         else:
             cc_db_path = Path(tempfile.gettempdir()) / "agent_cockpit" / "command_center.db"
 
+        if resolved_company is not None:
+            attachments_dir = resolved_company / "_交换区" / "附件"
+        else:
+            attachments_dir = cc_db_path.parent / "attachments"
+
         return cls(
             repo_root=repo_root,
             company_home=resolved_company,
@@ -272,6 +278,7 @@ class CommandCenterConfig:
             bus_state_path=bus_state_path,
             memory_db_path=resolved_memory,
             command_center_db_path=cc_db_path,
+            attachments_dir=attachments_dir,
             web_dir=repo_root / "web",
             host=host,
             port=port,

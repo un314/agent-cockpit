@@ -70,9 +70,11 @@
         text: '你好，我是总助理。已同步共享灵魂库，随时可以汇报进展、扫描待拍板事项、派发任务或保存跨会话交接。',
         engine: 'Tier-0 零算力',
         ts: new Date().toISOString(),
-        actions: []
+        actions: [],
+        attachments: []
       }
     ],
+    pendingAttachments: [],
     chatBusy: false,
     assistantDrawerOpen: false
   };
@@ -410,6 +412,7 @@
       ['icon-scan', 'radar', 15],
       ['icon-assistant-toggle', 'messageSquare', 15],
       ['icon-new-task', 'plus', 15],
+      ['icon-chat-attach', 'paperclip', 15],
       ['icon-chat-send', 'send', 14]
     ];
     map.forEach(function (pair) {
@@ -530,7 +533,8 @@
           text: m.content != null ? m.content : (m.text || ''),
           engine: m.engine || '',
           ts: m.ts || new Date().toISOString(),
-          actions: Array.isArray(m.actions) ? m.actions : []
+          actions: Array.isArray(m.actions) ? m.actions : [],
+          attachments: Array.isArray(m.attachments) ? m.attachments : []
         };
       });
       renderChatStream();
@@ -1742,7 +1746,242 @@
     }
   }
 
-  // ---------- Assistant Chat ----------
+  // ---------- Assistant Chat & Attachments ----------
+
+  const MAX_PENDING_ATTACHMENTS = 4;
+  const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+  const ALLOWED_ATTACHMENT_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.txt', '.md', '.csv', '.json'];
+  const ALLOWED_ATTACHMENT_MIMES = [
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'text/plain',
+    'text/markdown',
+    'text/x-markdown',
+    'text/csv',
+    'application/json'
+  ];
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+    return (n / (1024 * 1024)).toFixed(2).replace(/\.00$/, '') + ' MB';
+  }
+
+  function isAttachmentImage(att) {
+    if (!att) return false;
+    if (typeof att.is_image === 'boolean') return att.is_image;
+    return String(att.mime_type || '').toLowerCase().startsWith('image/');
+  }
+
+  function getAttachmentUrl(att) {
+    if (!att) return '';
+    return att.preview_url || att.url || '';
+  }
+
+  function resolveAttachmentFilename(file) {
+    if (file && file.name && String(file.name).trim()) {
+      return String(file.name).trim();
+    }
+    const mime = String((file && file.type) || '').toLowerCase();
+    const sub = mime.includes('/') ? mime.split('/')[1].split(';')[0] : 'png';
+    const ext = sub === 'jpeg' ? 'jpg' : (sub || 'png');
+    return 'pasted-image-' + Date.now() + '.' + ext;
+  }
+
+  function validateAttachmentFile(file) {
+    if (!file) return '无效的文件';
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      return '附件「' + resolveAttachmentFilename(file) + '」超过 8 MB 限制';
+    }
+    const name = resolveAttachmentFilename(file).toLowerCase();
+    const mime = String(file.type || '').toLowerCase().split(';')[0].trim();
+    const dotIdx = name.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? name.slice(dotIdx) : '';
+    const extOk = ext && ALLOWED_ATTACHMENT_EXTS.includes(ext);
+    const mimeOk = mime && ALLOWED_ATTACHMENT_MIMES.includes(mime);
+    if (!extOk && !mimeOk) {
+      return '不支持的文件类型：' + resolveAttachmentFilename(file);
+    }
+    return '';
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      const reader = new FileReader();
+      reader.onload = function () {
+        resolve(typeof reader.result === 'string' ? reader.result : '');
+      };
+      reader.onerror = function () {
+        reject(new Error('读取文件失败'));
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderPendingAttachments() {
+    const tray = document.getElementById('chat-pending-attachments');
+    if (!tray) return;
+
+    if (!Array.isArray(state.pendingAttachments) || state.pendingAttachments.length === 0) {
+      tray.innerHTML = '';
+      tray.hidden = true;
+      return;
+    }
+
+    tray.hidden = false;
+    tray.innerHTML = state.pendingAttachments
+      .map(function (att, idx) {
+        const name = att.original_name || att.filename || 'attachment';
+        const sizeText = formatBytes(att.size_bytes);
+        const url = getAttachmentUrl(att);
+        const isImg = isAttachmentImage(att) && url;
+        const thumbHtml = isImg
+          ? '<img class="attach-thumb" src="' + escapeHtml(url) + '" alt="' + escapeHtml(name) + '">'
+          : '<span class="attach-chip-icon" aria-hidden="true">' + I.get('fileText', 15) + '</span>';
+        return (
+          '<div class="attach-chip">' +
+          thumbHtml +
+          '<div class="attach-chip-meta">' +
+          '<span class="attach-chip-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span>' +
+          '<span class="attach-chip-size">' + escapeHtml(sizeText) + '</span>' +
+          '</div>' +
+          '<button type="button" class="attach-remove" data-remove-attachment="' + idx + '" aria-label="移除附件 ' + escapeHtml(name) + '" title="移除">' +
+          I.get('x', 12) +
+          '</button>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  async function uploadFileToAttachments(file) {
+    if (state.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) {
+      showToast('单次最多添加 ' + MAX_PENDING_ATTACHMENTS + ' 个附件', 'error');
+      return null;
+    }
+    const errMsg = validateAttachmentFile(file);
+    if (errMsg) {
+      showToast(errMsg, 'error');
+      return null;
+    }
+
+    const filename = resolveAttachmentFilename(file);
+    const mimeType = file.type || 'application/octet-stream';
+    const dataUrl = await readFileAsDataUrl(file);
+    const commaIdx = dataUrl.indexOf(',');
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+    if (!base64 && file.size > 0) {
+      throw new Error('文件内容为空或无法编码');
+    }
+
+    const res = await apiFetch('/api/attachments', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: filename,
+        mime_type: mimeType,
+        data_base64: base64
+      })
+    });
+
+    const attachment = res.attachment || res;
+    if (!attachment || !attachment.id) {
+      throw new Error('服务端未返回有效附件信息');
+    }
+    if (state.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) {
+      showToast('单次最多添加 ' + MAX_PENDING_ATTACHMENTS + ' 个附件', 'error');
+      return null;
+    }
+    state.pendingAttachments.push(attachment);
+    renderPendingAttachments();
+    return attachment;
+  }
+
+  async function handleAttachmentFiles(fileList, sourceLabel) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    let uploadedCount = 0;
+    for (let i = 0; i < files.length; i++) {
+      if (state.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) {
+        showToast('单次最多添加 ' + MAX_PENDING_ATTACHMENTS + ' 个附件', 'error');
+        break;
+      }
+      try {
+        const added = await uploadFileToAttachments(files[i]);
+        if (added) uploadedCount++;
+      } catch (err) {
+        showToast('上传失败：' + err.message, 'error');
+      }
+    }
+
+    if (uploadedCount > 0 && sourceLabel === 'paste') {
+      showToast(uploadedCount > 1 ? '已粘贴 ' + uploadedCount + ' 张图片' : '已粘贴截图并就绪', 'success');
+    }
+  }
+
+  function renderChatAttachments(attachments) {
+    if (!Array.isArray(attachments) || attachments.length === 0) return '';
+    return (
+      '<div class="chat-attachments">' +
+      attachments
+        .map(function (att) {
+          const name = att.original_name || att.filename || 'attachment';
+          const url = getAttachmentUrl(att);
+          const isImg = isAttachmentImage(att) && url;
+          if (isImg) {
+            return (
+              '<a class="chat-attach-img-link" href="' +
+              escapeHtml(url) +
+              '" target="_blank" rel="noopener noreferrer" title="' +
+              escapeHtml(name) +
+              '">' +
+              '<img class="chat-attach-thumb" src="' +
+              escapeHtml(url) +
+              '" alt="' +
+              escapeHtml(name) +
+              '">' +
+              '</a>'
+            );
+          }
+          const sizeLabel = att.size_bytes ? ' (' + formatBytes(att.size_bytes) + ')' : '';
+          if (url) {
+            return (
+              '<a class="chat-attach-file" href="' +
+              escapeHtml(url) +
+              '" target="_blank" rel="noopener noreferrer" download="' +
+              escapeHtml(name) +
+              '" title="' +
+              escapeHtml(name + sizeLabel) +
+              '">' +
+              I.get('fileText', 13) +
+              '<span class="chat-attach-file-name">' +
+              escapeHtml(name) +
+              '</span>' +
+              (att.size_bytes ? '<span class="chat-attach-file-size">' + escapeHtml(formatBytes(att.size_bytes)) + '</span>' : '') +
+              '</a>'
+            );
+          }
+          return (
+            '<span class="chat-attach-file" title="' +
+            escapeHtml(name + sizeLabel) +
+            '">' +
+            I.get('fileText', 13) +
+            '<span class="chat-attach-file-name">' +
+            escapeHtml(name) +
+            '</span>' +
+            (att.size_bytes ? '<span class="chat-attach-file-size">' + escapeHtml(formatBytes(att.size_bytes)) + '</span>' : '') +
+            '</span>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
 
   function renderChatStream() {
     const stream = document.getElementById('chat-stream');
@@ -1753,6 +1992,8 @@
       .map(function (msg) {
         const isUser = msg.role === 'user';
         const actions = Array.isArray(msg.actions) ? msg.actions : [];
+        const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+        const hasText = Boolean(msg.text && String(msg.text).trim());
         return (
           '<div class="chat-bubble ' + (isUser ? 'is-user' : 'is-assistant') + '">' +
           '<div class="chat-meta">' +
@@ -1762,7 +2003,8 @@
           escapeHtml(formatTime(msg.ts)) +
           '</span>' +
           '</div>' +
-          '<div class="chat-text">' + formatChatMarkdown(msg.text) + '</div>' +
+          (hasText ? '<div class="chat-text">' + formatChatMarkdown(msg.text) + '</div>' : '') +
+          renderChatAttachments(attachments) +
           (actions.length > 0
             ? '<div class="chat-action-chips">' +
               actions
@@ -1790,7 +2032,11 @@
 
   async function sendChatMessage(text) {
     const trimmed = String(text || '').trim();
-    if (!trimmed || state.chatBusy) return;
+    if ((!trimmed && state.pendingAttachments.length === 0) || state.chatBusy) return;
+
+    const pendingCopy = state.pendingAttachments.slice();
+    state.pendingAttachments = [];
+    renderPendingAttachments();
 
     state.chatBusy = true;
     const sendBtn = document.getElementById('btn-chat-send');
@@ -1801,14 +2047,15 @@
       role: 'user',
       text: trimmed,
       ts: new Date().toISOString(),
-      actions: []
+      actions: [],
+      attachments: pendingCopy
     });
     renderChatStream();
 
     try {
       const res = await apiFetch('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: trimmed })
+        body: JSON.stringify({ message: trimmed, attachments: pendingCopy })
       });
 
       const actions = Array.isArray(res.actions) ? res.actions.slice() : [];
@@ -2252,21 +2499,104 @@
     });
 
     const chatInput = document.getElementById('chat-input');
+    const chatForm = document.getElementById('chat-form');
+    const chatFileInput = document.getElementById('chat-file-input');
+    const attachBtn = document.getElementById('btn-chat-attach');
+    const pendingTray = document.getElementById('chat-pending-attachments');
+
+    attachBtn.addEventListener('click', function () {
+      chatFileInput.click();
+    });
+
+    chatFileInput.addEventListener('change', function () {
+      if (chatFileInput.files && chatFileInput.files.length > 0) {
+        handleAttachmentFiles(chatFileInput.files, 'picker');
+      }
+      chatFileInput.value = '';
+    });
+
+    pendingTray.addEventListener('click', function (e) {
+      const rmBtn = e.target.closest('[data-remove-attachment]');
+      if (!rmBtn) return;
+      const idx = Number(rmBtn.getAttribute('data-remove-attachment'));
+      if (Number.isInteger(idx) && idx >= 0 && idx < state.pendingAttachments.length) {
+        state.pendingAttachments.splice(idx, 1);
+        renderPendingAttachments();
+      }
+    });
+
+    chatInput.addEventListener('paste', function (e) {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const imageFiles = [];
+      if (cd.items && cd.items.length > 0) {
+        for (let i = 0; i < cd.items.length; i++) {
+          const item = cd.items[i];
+          if (item && item.kind === 'file' && String(item.type || '').toLowerCase().startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f) imageFiles.push(f);
+          }
+        }
+      } else if (cd.files && cd.files.length > 0) {
+        for (let j = 0; j < cd.files.length; j++) {
+          const f = cd.files[j];
+          if (f && String(f.type || '').toLowerCase().startsWith('image/')) {
+            imageFiles.push(f);
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        handleAttachmentFiles(imageFiles, 'paste');
+      }
+    });
+
+    chatForm.addEventListener('dragenter', function (e) {
+      const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
+      if (types.includes('Files')) {
+        e.preventDefault();
+        chatForm.classList.add('is-dragover');
+      }
+    });
+
+    chatForm.addEventListener('dragover', function (e) {
+      const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
+      if (types.includes('Files')) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+        chatForm.classList.add('is-dragover');
+      }
+    });
+
+    chatForm.addEventListener('dragleave', function (e) {
+      if (!e.relatedTarget || !chatForm.contains(e.relatedTarget)) {
+        chatForm.classList.remove('is-dragover');
+      }
+    });
+
+    chatForm.addEventListener('drop', function (e) {
+      e.preventDefault();
+      chatForm.classList.remove('is-dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleAttachmentFiles(e.dataTransfer.files, 'drop');
+      }
+    });
+
     chatInput.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         const text = chatInput.value;
-        if (text.trim()) {
+        if ((text.trim() || state.pendingAttachments.length > 0) && !state.chatBusy) {
           chatInput.value = '';
           sendChatMessage(text);
         }
       }
     });
 
-    document.getElementById('chat-form').addEventListener('submit', function (e) {
+    chatForm.addEventListener('submit', function (e) {
       e.preventDefault();
       const text = chatInput.value;
-      if (text.trim()) {
+      if ((text.trim() || state.pendingAttachments.length > 0) && !state.chatBusy) {
         chatInput.value = '';
         sendChatMessage(text);
       }

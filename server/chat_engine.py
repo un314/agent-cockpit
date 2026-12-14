@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
 
 from server.adapters.antigravity_adapter import AntigravityAdapter
 from server.adapters.company_adapter import CompanyAdapter, CompanyAdapterError
@@ -58,6 +59,8 @@ HAND_ALIASES: dict[str, str] = {
     "deepseek": "deepseek_api",
     "claude_auto": "claude_auto",
     "claude自动": "claude_auto",
+    "local_agent": "local_agent",
+    "本地执行手": "local_agent",
 }
 
 CHANNEL_ALIASES: dict[str, str] = {
@@ -119,18 +122,56 @@ class AssistantChatEngine:
     def _assistant_name(self) -> str:
         return str(self.memory.get_memory_snapshot().get("agent", {}).get("name") or "总助理")
 
-    def handle_message(self, raw_text: str) -> dict[str, Any]:
+    @staticmethod
+    def _sanitize_attachments(attachments: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        if not attachments:
+            return []
+        cleaned: list[dict[str, Any]] = []
+        for raw in attachments:
+            if not isinstance(raw, dict):
+                continue
+            fname = str(raw.get("filename") or "").strip()
+            saved = str(raw.get("saved_path") or "").strip()
+            if not fname and not saved:
+                continue
+            cleaned.append(
+                {
+                    "id": str(raw.get("id") or ""),
+                    "filename": fname,
+                    "original_name": str(raw.get("original_name") or fname or "attachment"),
+                    "mime_type": str(raw.get("mime_type") or "application/octet-stream"),
+                    "size_bytes": int(raw.get("size_bytes") or 0),
+                    "is_image": bool(raw.get("is_image", False)),
+                    "saved_path": saved,
+                    "preview_url": str(raw.get("preview_url") or (f"/api/attachments/{quote(fname)}" if fname else "")),
+                }
+            )
+        return cleaned
+
+    def handle_message(
+        self,
+        raw_text: str,
+        *,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """Process a user message, persist both sides, and emit SSE events."""
+        clean_attachments = self._sanitize_attachments(attachments)
         cleaned = redact_secrets((raw_text or "").strip())
         if not cleaned:
-            raise ValueError("message must not be empty")
+            if clean_attachments:
+                cleaned = "已发送附件，请记录并待命处理。"
+            else:
+                raise ValueError("message must not be empty")
 
         assistant_name = self._assistant_name()
-        user_msg = self.db.append_chat_message("user", cleaned)
+        user_msg = self.db.append_chat_message("user", cleaned, attachments=clean_attachments)
+        ev_detail = cleaned[:140]
+        if clean_attachments:
+            ev_detail = f"{ev_detail} [附件×{len(clean_attachments)}]"
         self.db.append_event(
             "chat.user",
             "用户发来指令",
-            detail=cleaned[:140],
+            detail=ev_detail,
             actor="user",
             level="info",
         )
@@ -138,7 +179,12 @@ class AssistantChatEngine:
         pools = self.company.get_pools()
         primary_brain = str(pools.get("primary_brain") or "google_gemini")
 
-        reply_text, engine, actions = self._dispatch_intent(cleaned, pools, assistant_name=assistant_name)
+        reply_text, engine, actions = self._dispatch_intent(
+            cleaned,
+            pools,
+            assistant_name=assistant_name,
+            attachments=clean_attachments,
+        )
         norm_actions = self._normalize_actions(actions)
 
         assistant_msg = self.db.append_chat_message(
@@ -201,9 +247,12 @@ class AssistantChatEngine:
         pools: dict[str, Any],
         *,
         assistant_name: str = "总助理",
+        attachments: list[dict[str, Any]] | None = None,
     ) -> tuple[str, str, list[dict[str, Any]]]:
         low = text.lower()
         actions: list[dict[str, Any]] = []
+        att_list = attachments or []
+        att_paths = [str(a.get("saved_path") or a.get("filename") or "") for a in att_list if a.get("saved_path") or a.get("filename")]
 
         # 1. Save handoff command (colon-prefixed or natural phrase like "保存当前交接")
         m_handoff = _HANDOFF_PREFIX_RE.match(text)
@@ -247,6 +296,7 @@ class AssistantChatEngine:
                     goal=goal,
                     next_step=next_step,
                     completed=completed_items,
+                    touched_files=att_paths or None,
                     open_issues=open_issues,
                 )
                 self.db.append_event(
@@ -286,18 +336,21 @@ class AssistantChatEngine:
                 title = raw_spec
 
             try:
+                task_note = f"由 {assistant_name} 总控对话建档"
+                if att_paths:
+                    task_note = f"{task_note}；附件：{', '.join(att_paths)}"
                 task = self.company.create_task(
                     title=title,
                     risk=risk,
                     hand=target_hand,
                     owner=assistant_name,
-                    note=f"由 {assistant_name} 总控对话建档",
+                    note=task_note,
                 )
                 tid = str(task.get("id") or "")
                 self.db.append_event(
                     "task.created",
                     f"新建任务 {tid}：{title}",
-                    detail=f"风险={risk}｜执行手={target_hand}",
+                    detail=f"风险={risk}｜执行手={target_hand}" + (f"｜附件={len(att_list)}" if att_list else ""),
                     task_id=tid,
                     actor="assistant",
                 )
@@ -305,9 +358,12 @@ class AssistantChatEngine:
 
                 spawn_line = ""
                 if risk == "L1" and ("开新对话" in text or target_hand == "gemini_flash"):
+                    prompt_body = f"请处理任务 {tid}：{title}"
+                    if att_paths:
+                        prompt_body += "\n附件本地路径：\n" + "\n".join(f"- {p}" for p in att_paths)
                     conv = self.antigravity.create_conversation(
                         title=f"{tid}: {title}",
-                        prompt_text=f"请处理任务 {tid}：{title}",
+                        prompt_text=prompt_body,
                         model="flash",
                         tags=["agent-cockpit", tid],
                     )
@@ -328,10 +384,15 @@ class AssistantChatEngine:
                     self.proactive.scan(run_sweep=False)
                     spawn_line = "\n- **审批门禁**：属于中/高风险任务，已自动推入待你审批卡片，等你拍板后再执行。"
 
+                att_line = ""
+                if att_list:
+                    att_desc = "、".join(f"`{a.get('original_name')}` ({a.get('saved_path') or a.get('preview_url')})" for a in att_list)
+                    att_line = f"\n- **关联附件**：{att_desc}"
+
                 return (
                     f"搞定，任务 `{tid}` 已建档：\n"
                     f"- **标题**：{title}\n"
-                    f"- **状态**：`{task.get('status')}`｜**风险**：`{risk}`｜**目标手**：`{target_hand}`{spawn_line}",
+                    f"- **状态**：`{task.get('status')}`｜**风险**：`{risk}`｜**目标手**：`{target_hand}`{att_line}{spawn_line}",
                     "tier0_tasks",
                     actions,
                 )
@@ -462,11 +523,28 @@ class AssistantChatEngine:
             f"任务总计={digest.get('total', 0)}（执行中={by_st.get('in_progress', 0)}，阻塞={by_st.get('blocked', 0)}，待审批={by_st.get('pending_approval', 0)}），"
             f"待拍板卡片={len(open_cards)}。"
         )
+        llm_user_text = text
+        if att_list:
+            att_lines = [
+                f"- {a.get('original_name')} ({a.get('mime_type')}, {a.get('size_bytes')} bytes) -> {a.get('saved_path') or a.get('preview_url')}"
+                for a in att_list
+            ]
+            llm_user_text = f"{text}\n\n【随消息附带的已落盘本地附件】\n" + "\n".join(att_lines)
+
         llm_res = self.llm_router.generate(
-            text,
+            llm_user_text,
             system_prompt=system_prompt,
             history=history,
             digest=digest,
             open_cards_count=len(open_cards),
         )
-        return llm_res["reply"], llm_res["engine"], actions
+        reply = llm_res["reply"]
+        if att_list:
+            missing_ack = [a for a in att_list if a.get("saved_path") and a["saved_path"] not in reply]
+            if missing_ack:
+                ack_lines = "\n".join(
+                    f"- `{a.get('original_name')}` → `{a.get('saved_path')}`"
+                    for a in att_list
+                )
+                reply = f"{reply}\n\n**已收到并落盘附件**：\n{ack_lines}"
+        return reply, llm_res["engine"], actions

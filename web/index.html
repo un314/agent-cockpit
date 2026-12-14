@@ -436,14 +436,33 @@
           </div>
 
           <form id="chat-form" class="composer">
+            <input
+              type="file"
+              id="chat-file-input"
+              accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.csv,.json"
+              multiple
+              hidden
+            >
+            <div id="chat-pending-attachments" class="pending-attachments" hidden></div>
             <textarea
               id="chat-input"
               rows="2"
-              placeholder="向总助理下达指令或提问…（Enter 发送，Shift+Enter 换行）"
+              placeholder="向总助理下达指令或提问…（支持 Enter 发送、Ctrl+V 粘贴图片）"
               aria-label="给总助理发送消息"
             ></textarea>
             <div class="composer-bar">
-              <span class="composer-hint">自动路由：Tier-0 / 本地 / 当前主脑</span>
+              <div class="composer-left">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-icon-only btn-attach"
+                  id="btn-chat-attach"
+                  aria-label="上传图片或附件"
+                  title="上传图片或附件（也支持 Ctrl+V 粘贴截图）"
+                >
+                  <span class="btn-icon" id="icon-chat-attach" aria-hidden="true"></span>
+                </button>
+                <span class="composer-hint">自动路由：Tier-0 / 本地 / 当前主脑</span>
+              </div>
               <button type="submit" class="btn btn-primary btn-send" id="btn-chat-send">
                 <span class="btn-icon" id="icon-chat-send" aria-hidden="true"></span>
                 <span class="btn-label">发送</span>

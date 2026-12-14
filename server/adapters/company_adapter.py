@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from server.config import CommandCenterConfig, redact_secrets, redact_value
+from server.db import CommandCenterDB
 
 
 class CompanyAdapterError(RuntimeError):
@@ -23,8 +24,18 @@ class CompanyAdapterError(RuntimeError):
 class CompanyAdapter:
     """Thread-safe adapter around hand_switch.py, task_ledger.py, and closed_loop_bus.py."""
 
-    def __init__(self, config: CommandCenterConfig) -> None:
+    def __init__(self, config: CommandCenterConfig, db: CommandCenterDB | None = None) -> None:
         self.config = config
+        self.db = db
+
+    def _is_pools_standalone(self) -> bool:
+        return self._script_path("hand_switch.py") is None or self.config.config_path is None
+
+    def _is_ledger_standalone(self) -> bool:
+        return self._script_path("task_ledger.py") is None or self.config.ledger_path is None
+
+    def is_standalone(self) -> bool:
+        return self._is_pools_standalone() or self._is_ledger_standalone()
 
     def _script_path(self, name: str) -> Path | None:
         if self.config.v03_dir is None:
@@ -99,9 +110,12 @@ class CompanyAdapter:
     # ------------------------------------------------------------------
     def get_pools(self) -> dict[str, Any]:
         """Return current brains, hands, channels pools without exposing secrets."""
-        if self._script_path("hand_switch.py") is None or self.config.config_path is None:
+        if self._is_pools_standalone():
+            if self.db is not None:
+                return redact_value(self.db.get_standalone_pools())
             return {
                 "available": False,
+                "mode": "standalone",
                 "claude_auto_enabled": False,
                 "brain_mode": "auto",
                 "effective_brain_mode": "single",
@@ -138,6 +152,17 @@ class CompanyAdapter:
         if not clean_id:
             raise ValueError("member_id is required")
 
+        if self._is_pools_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            res = self.db.toggle_standalone_pool(
+                clean_pool,
+                clean_id,
+                enabled=enabled,
+                confirm_claude_auto=confirm_claude_auto,
+            )
+            return redact_value(res)
+
         if clean_id == "claude_auto" and not confirm_claude_auto:
             if enabled is True:
                 raise PermissionError(
@@ -169,6 +194,10 @@ class CompanyAdapter:
         clean_id = (brain_id or "").strip()
         if not clean_id:
             raise ValueError("brain_id is required")
+        if self._is_pools_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            return redact_value(self.db.set_standalone_primary_brain(clean_id))
         data = self._run_json_script(
             "hand_switch.py",
             [*self._hand_switch_common_args(), "set-primary", clean_id, "--json"],
@@ -181,6 +210,10 @@ class CompanyAdapter:
         clean_mode = (mode or "").strip()
         if clean_mode not in ("auto", "single", "dual_review", "council"):
             raise ValueError("mode must be one of auto|single|dual_review|council")
+        if self._is_pools_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            return redact_value(self.db.set_standalone_brain_mode(clean_mode))
         data = self._run_json_script(
             "hand_switch.py",
             [*self._hand_switch_common_args(), "set-mode", clean_mode, "--json"],
@@ -197,9 +230,11 @@ class CompanyAdapter:
         status: str | None = None,
         risk: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List tasks from tasks_v03.json via task_ledger.py."""
-        if self._script_path("task_ledger.py") is None or self.config.ledger_path is None:
-            return []
+        """List tasks from tasks_v03.json via task_ledger.py or standalone SQLite."""
+        if self._is_ledger_standalone():
+            if self.db is None:
+                return []
+            return [redact_value(item) for item in self.db.list_standalone_tasks(status=status, risk=risk)]
         args = [*self._ledger_common_args(include_config=False), "list"]
         if status:
             args.extend(["--status", status])
@@ -213,6 +248,9 @@ class CompanyAdapter:
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         """Fetch a single task by ID."""
+        if self._is_ledger_standalone() and self.db is not None:
+            task = self.db.get_standalone_task(task_id)
+            return redact_value(task) if task is not None else None
         for task in self.list_tasks():
             if task.get("id") == task_id:
                 return task
@@ -220,7 +258,9 @@ class CompanyAdapter:
 
     def get_digest(self, date_str: str | None = None) -> dict[str, Any]:
         """Return task ledger summary digest."""
-        if self._script_path("task_ledger.py") is None or self.config.ledger_path is None:
+        if self._is_ledger_standalone():
+            if self.db is not None:
+                return redact_value(self.db.get_standalone_digest(date_str=date_str))
             return {
                 "date": date_str or "",
                 "total": 0,
@@ -248,13 +288,28 @@ class CompanyAdapter:
         source: str = "agent-cockpit",
         status: str | None = None,
     ) -> dict[str, Any]:
-        """Create a task in the company ledger."""
+        """Create a task in the company ledger or standalone SQLite."""
         clean_title = (title or "").strip()
         if not clean_title:
             raise ValueError("title is required")
         clean_risk = (risk or "L1").strip().upper()
         if clean_risk not in ("L1", "L2", "L3"):
             raise ValueError("risk must be L1, L2, or L3")
+
+        if self._is_ledger_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            task = self.db.create_standalone_task(
+                clean_title,
+                risk=clean_risk,
+                hand=(hand or "local_agent").strip(),
+                owner=(owner or "总助理").strip(),
+                checklist=checklist,
+                note=note,
+                source=(source or "agent-cockpit").strip(),
+                status=status,
+            )
+            return redact_value(task)
 
         chk_str = ""
         if isinstance(checklist, list):
@@ -308,6 +363,18 @@ class CompanyAdapter:
         clean_id = (task_id or "").strip()
         if not clean_id:
             raise ValueError("task_id is required")
+
+        if self._is_ledger_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            task = self.db.update_standalone_task(
+                clean_id,
+                status=status,
+                note=note,
+                hand=hand,
+                check_index=check_index,
+            )
+            return redact_value(task)
 
         args = [
             *self._ledger_common_args(include_config=True),
@@ -379,7 +446,39 @@ class CompanyAdapter:
         launch: bool = False,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Dispatch a task package to an enabled hand's exchange directory."""
+        """Dispatch a task package to an enabled hand's exchange directory or standalone queue."""
+        if self._is_pools_standalone():
+            clean_hand = hand.strip() or "local_agent"
+            safe_id = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in task_id.strip()) or "TASK"
+            dispatch_dir = self.config.command_center_db_path.parent / "dispatches"
+            pkg_path = dispatch_dir / f"PKG-{safe_id}_to_{clean_hand}.md"
+            if not dry_run:
+                dispatch_dir.mkdir(parents=True, exist_ok=True)
+                pkg_path.write_text(
+                    "\n".join(
+                        [
+                            f"# 任务派发包：{safe_id}",
+                            "",
+                            f"- **任务 ID**：`{task_id}`",
+                            f"- **标题**：{title}",
+                            f"- **目标执行手**：`{clean_hand}`",
+                            "",
+                            "## 执行指令",
+                            instructions.strip() or f"请处理任务 {task_id}：{title}",
+                            "",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+            return {
+                "dispatched": True,
+                "mode": "standalone",
+                "hand": clean_hand,
+                "task_id": task_id,
+                "title": title,
+                "package_path": str(pkg_path),
+            }
+
         args = [
             *self._hand_switch_common_args(),
             "dispatch",
@@ -413,13 +512,14 @@ class CompanyAdapter:
         """Run closed_loop_bus.py sweep and return structured JSON."""
         if self._script_path("closed_loop_bus.py") is None or self.config.company_home is None:
             return {
-                "mode": "unavailable",
+                "mode": "standalone",
                 "scanned_files": 0,
                 "skipped_files": 0,
                 "new_receipts": [],
                 "new_inbox_tasks": [],
                 "stale_tasks": [],
                 "errors": [],
+                "summary": "Standalone 模式无需扫描外部交换区",
             }
 
         args: list[str] = []

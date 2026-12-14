@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from server.config import CommandCenterConfig
+from server.db import CommandCenterDB
 
 
 def _now_iso_utc() -> str:
@@ -43,8 +44,9 @@ def _default_agent() -> dict[str, Any]:
 class MemoryAdapter:
     """Reads relationship-memory DB dynamically and writes atomic BEGIN IMMEDIATE handoffs."""
 
-    def __init__(self, config: CommandCenterConfig) -> None:
+    def __init__(self, config: CommandCenterConfig, db: CommandCenterDB | None = None) -> None:
         self.config = config
+        self.db = db
 
     def _connect_ro(self) -> sqlite3.Connection | None:
         db_path = self.config.memory_db_path
@@ -86,15 +88,21 @@ class MemoryAdapter:
         *,
         available: bool,
         relation: dict[str, Any] | None,
+        connection_label: str | None = None,
+        connection_status: str | None = None,
     ) -> dict[str, Any]:
         declared_type = str((relation or {}).get("declared_type") or "").strip()
         if not declared_type or declared_type == "未定义":
             declared_type = "伙伴默契"
+        resolved_status = connection_status or ("connected" if available else "disconnected")
+        resolved_label = connection_label or (
+            "relationship-memory.db 已连接" if available else "本地回退模式"
+        )
         return {
             **agent,
             "db_connected": available,
-            "connection_status": "connected" if available else "disconnected",
-            "connection_label": "relationship-memory.db 已连接" if available else "本地回退模式",
+            "connection_status": resolved_status,
+            "connection_label": resolved_label,
             "relationship_status": (
                 f"{declared_type} · 存量 {round(float(relation.get('stock', 0)), 1)}"
                 if relation
@@ -107,21 +115,48 @@ class MemoryAdapter:
         snap = self.get_memory_snapshot()
         return str((snap.get("agent") or {}).get("name") or "总助理")
 
+    def _standalone_memory_snapshot(self, agent: dict[str, Any]) -> dict[str, Any]:
+        if self.db is not None:
+            handoffs = self.db.list_standalone_handoffs(limit=8)
+            return {
+                "available": True,
+                "mode": "standalone",
+                "agent": agent,
+                "soul": self._build_soul(
+                    agent,
+                    available=True,
+                    relation=None,
+                    connection_label="本地独立记忆库 (Standalone)",
+                    connection_status="standalone",
+                ),
+                "relation": None,
+                "asm": None,
+                "work_memories": [],
+                "handoffs": handoffs,
+                "boot_card": self.format_boot_card(
+                    agent=agent,
+                    relation=None,
+                    asm=None,
+                    handoffs=handoffs,
+                    work_memories=[],
+                ),
+            }
+        return {
+            "available": False,
+            "agent": agent,
+            "soul": self._build_soul(agent, available=False, relation=None),
+            "relation": None,
+            "asm": None,
+            "work_memories": [],
+            "handoffs": [],
+            "boot_card": self.format_boot_card(agent=agent, relation=None, asm=None, handoffs=[], work_memories=[]),
+        }
+
     def get_memory_snapshot(self) -> dict[str, Any]:
         """Return assistant persona, relation, ASM state, active work memories, handoffs, and boot card."""
         conn = self._connect_ro()
         if conn is None:
-            agent = _default_agent()
-            return {
-                "available": False,
-                "agent": agent,
-                "soul": self._build_soul(agent, available=False, relation=None),
-                "relation": None,
-                "asm": None,
-                "work_memories": [],
-                "handoffs": [],
-                "boot_card": self.format_boot_card(agent=agent, relation=None, asm=None, handoffs=[], work_memories=[]),
-            }
+            return self._standalone_memory_snapshot(_default_agent())
 
         try:
             agent_row = self._fetch_agent_row(conn)
@@ -241,17 +276,7 @@ class MemoryAdapter:
                 "boot_card": boot_card,
             }
         except sqlite3.Error:
-            agent = _default_agent()
-            return {
-                "available": False,
-                "agent": agent,
-                "soul": self._build_soul(agent, available=False, relation=None),
-                "relation": None,
-                "asm": None,
-                "work_memories": [],
-                "handoffs": [],
-                "boot_card": self.format_boot_card(agent=agent, relation=None, asm=None, handoffs=[], work_memories=[]),
-            }
+            return self._standalone_memory_snapshot(_default_agent())
         finally:
             conn.close()
 
@@ -336,6 +361,19 @@ class MemoryAdapter:
             if not items:
                 return "[]"
             return json.dumps([str(x).strip() for x in items if str(x).strip()], ensure_ascii=False)
+
+        if self.config.memory_db_path is None or not self.config.memory_db_path.is_file():
+            if self.db is not None:
+                return self.db.save_standalone_handoff(
+                    project=clean_project,
+                    goal=clean_goal,
+                    next_step=clean_next,
+                    completed=completed,
+                    decisions=decisions,
+                    touched_files=touched_files,
+                    open_issues=open_issues,
+                )
+            raise FileNotFoundError("relationship-memory.db is not available")
 
         now_ts = _now_iso_utc()
         user_id = os.environ.get("AGENT_USER_ID", "boss").strip() or "boss"
