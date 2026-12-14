@@ -83,7 +83,7 @@ if ($Background -or $OpenApp) {
     if ($OpenApp) {
         $browser = Find-AppBrowser
         if ($browser) {
-            Start-Process -FilePath $browser -ArgumentList @("--app=$BaseUrl") | Out-Null
+            Start-Process -FilePath $browser -ArgumentList @("--app=$BaseUrl", "--window-size=1380,860") | Out-Null
         } else {
             Start-Process $BaseUrl | Out-Null
         }

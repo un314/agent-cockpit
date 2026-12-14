@@ -3,15 +3,25 @@
 (function () {
   const I = window.CockpitIcons;
 
+  const WORKFLOW_STAGES = [
+    { key: 'queued', label: '建档' },
+    { key: 'pending_approval', label: '审批' },
+    { key: 'in_progress', label: '执行' },
+    { key: 'review', label: '验收' },
+    { key: 'delivered', label: '交付' }
+  ];
+
   const STATUS_LABELS = {
-    pending: '待处理/审批',
-    in_progress: '进行中',
-    review: '待验收',
+    queued: '建档',
+    pending_approval: '审批',
+    in_progress: '执行',
+    review: '验收',
+    delivered: '交付',
     blocked: '阻塞',
-    done: '已交付'
+    archived: '已归档'
   };
 
-  const KANBAN_COLUMNS = ['pending', 'in_progress', 'review', 'blocked', 'done'];
+  const KANBAN_COLUMNS = ['queued', 'pending_approval', 'in_progress', 'review', 'blocked', 'delivered'];
 
   const state = {
     view: 'overview',
@@ -31,6 +41,7 @@
     },
     events: [],
     taskFilter: 'all',
+    showArchived: false,
     taskSearch: '',
     taskViewMode: 'kanban', // kanban | list
     drawerTaskId: null,
@@ -125,26 +136,31 @@
   }
 
   function normalizeTaskStatus(raw) {
-    const val = String(raw || 'pending').toLowerCase().trim();
-    if (['pending', 'todo', 'open', 'queued', 'waiting_approval', 'approval'].includes(val)) return 'pending';
+    const val = String(raw || 'queued').toLowerCase().trim();
+    if (['queued', 'pending', 'todo', 'open'].includes(val)) return 'queued';
+    if (['pending_approval', 'waiting_approval', 'approval'].includes(val)) return 'pending_approval';
     if (['in_progress', 'running', 'active', 'doing', 'working'].includes(val)) return 'in_progress';
     if (['review', 'waiting_review', 'qa', 'verify'].includes(val)) return 'review';
+    if (['delivered', 'done', 'completed', 'closed'].includes(val)) return 'delivered';
     if (['blocked', 'error', 'failed', 'stuck'].includes(val)) return 'blocked';
-    if (['done', 'completed', 'closed', 'delivered'].includes(val)) return 'done';
-    return 'pending';
+    if (['cancelled', 'canceled', 'archived', 'archive'].includes(val)) return 'archived';
+    return 'queued';
   }
 
   function statusBadgeClass(status) {
     switch (status) {
-      case 'done':
+      case 'delivered':
         return 'is-success';
       case 'in_progress':
         return 'is-info';
+      case 'queued':
+      case 'pending_approval':
       case 'review':
-      case 'pending':
         return 'is-warning';
       case 'blocked':
         return 'is-error';
+      case 'archived':
+        return 'is-archived';
       default:
         return '';
     }
@@ -212,10 +228,23 @@
     });
   }
 
+  function inferBlockedStageIndex(raw) {
+    if (Array.isArray(raw.history)) {
+      for (let i = raw.history.length - 1; i >= 0; i--) {
+        const h = raw.history[i];
+        if (!h || !h.status) continue;
+        const norm = normalizeTaskStatus(h.status);
+        const idx = WORKFLOW_STAGES.findIndex(function (s) { return s.key === norm; });
+        if (idx >= 0) return idx;
+      }
+    }
+    return 2; // default to execution stage
+  }
+
   function normalizeTask(raw) {
-    var lastHistoryNote = '';
+    let lastHistoryNote = '';
     if (Array.isArray(raw.history) && raw.history.length > 0) {
-      for (var hi = raw.history.length - 1; hi >= 0; hi--) {
+      for (let hi = raw.history.length - 1; hi >= 0; hi--) {
         if (raw.history[hi] && raw.history[hi].note) {
           lastHistoryNote = String(raw.history[hi].note);
           break;
@@ -226,6 +255,7 @@
       id: raw.id || raw.task_id || '',
       title: raw.title || raw.name || '未命名任务',
       status: normalizeTaskStatus(raw.status),
+      blockedStageIndex: inferBlockedStageIndex(raw),
       risk: String(raw.risk || raw.risk_level || 'L1').toUpperCase(),
       hand: raw.hand || raw.assigned_hand || raw.owner || 'scripts',
       checklist: normalizeChecklist(raw.checklist),
@@ -234,6 +264,85 @@
       fallback_queue: raw.fallback_queue || raw.queue_path || '',
       updated_at: raw.updated_at || raw.ts || raw.created_at || ''
     };
+  }
+
+  /**
+   * Render the 5-stage workflow pipeline (compact mini-track or interactive drawer stepper).
+   */
+  function renderWorkflowStepper(task, opts) {
+    const compact = Boolean(opts && opts.compact);
+    const status = task.status;
+    const isBlocked = status === 'blocked';
+    const isArchived = status === 'archived';
+    const stageIdx = WORKFLOW_STAGES.findIndex(function (s) { return s.key === status; });
+    const blockedIdx = typeof task.blockedStageIndex === 'number' ? task.blockedStageIndex : 2;
+
+    if (compact) {
+      const segs = WORKFLOW_STAGES.map(function (st, i) {
+        let cls = 'wf-mini-seg';
+        if (isArchived) {
+          cls += ' is-archived';
+        } else if (isBlocked) {
+          if (i < blockedIdx) cls += ' is-' + st.key;
+          else if (i === blockedIdx) cls += ' is-blocked';
+        } else if (stageIdx >= 0 && i <= stageIdx) {
+          cls += ' is-' + st.key;
+        }
+        return '<span class="' + cls + '" title="' + escapeHtml(st.label) + '"></span>';
+      }).join('');
+
+      let tail = '';
+      if (isBlocked) {
+        tail = '<span class="wf-mini-label is-blocked">阻塞</span>';
+      } else if (isArchived) {
+        tail = '<span class="wf-mini-label">已归档</span>';
+      }
+
+      return (
+        '<div class="wf-mini" aria-label="工作流进度">' +
+        '<div class="wf-mini-track">' + segs + '</div>' +
+        tail +
+        '</div>'
+      );
+    }
+
+    // Full interactive stepper for Task Detail Drawer
+    let stateNotice = '点击阶段可直接推进工作流';
+    if (isBlocked) {
+      stateNotice = '<span class="status-badge is-error">阻塞中 · 点击任一阶段解除</span>';
+    } else if (isArchived) {
+      stateNotice = '<span class="status-badge is-archived">已归档 · 点击任一阶段可恢复</span>';
+    } else if (stageIdx >= 0) {
+      stateNotice = '当前阶段：<strong>' + escapeHtml(WORKFLOW_STAGES[stageIdx].label) + '</strong>';
+    }
+
+    const stepsHtml = WORKFLOW_STAGES.map(function (st, i) {
+      const classes = ['wf-step'];
+      if (isArchived) {
+        classes.push('is-archived-stage');
+      } else if (isBlocked) {
+        if (i < blockedIdx) classes.push('is-reached');
+        if (i === blockedIdx) classes.push('is-blocked-stage');
+      } else if (stageIdx >= 0) {
+        if (i < stageIdx) classes.push('is-reached');
+        if (i === stageIdx) classes.push('is-current');
+      }
+      return (
+        '<button type="button" class="' + classes.join(' ') + '" data-workflow-stage="' + escapeHtml(st.key) + '">' +
+        '<span class="wf-step-bar" aria-hidden="true"></span>' +
+        '<span class="wf-step-num">0' + (i + 1) + '</span>' +
+        '<span class="wf-step-label">' + escapeHtml(st.label) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    return (
+      '<div class="wf-stepper-head">' +
+      '<span>五阶段工作流</span>' +
+      '<span>' + stateNotice + '</span>' +
+      '</div>' +
+      '<div class="wf-stepper">' + stepsHtml + '</div>'
+    );
   }
 
   async function apiFetch(url, options) {
@@ -296,7 +405,7 @@
 
   function mountStaticIcons() {
     const map = [
-      ['brand-icon', 'command', 16],
+      ['brand-icon', 'command', 15],
       ['brain-pill-icon', 'cpu', 14],
       ['icon-scan', 'radar', 15],
       ['icon-assistant-toggle', 'messageSquare', 15],
@@ -310,7 +419,7 @@
 
     document.querySelectorAll('[data-icon]').forEach(function (el) {
       const name = el.getAttribute('data-icon');
-      el.innerHTML = I.get(name, 16);
+      el.innerHTML = I.get(name, 15);
     });
 
     updateThemeIcon();
@@ -319,7 +428,7 @@
   function updateThemeIcon() {
     const el = document.getElementById('icon-theme');
     if (!el) return;
-    el.innerHTML = state.theme === 'dark' ? I.get('sun', 16) : I.get('moon', 16);
+    el.innerHTML = state.theme === 'dark' ? I.get('sun', 15) : I.get('moon', 15);
   }
 
   // ---------- Theme & Navigation ----------
@@ -654,16 +763,19 @@
     if (!dot || !txt) return;
 
     dot.className = 'status-dot';
+    let label = '重连中';
     if (state.sseStatus === 'online') {
       dot.classList.add('is-online');
-      txt.textContent = '实时流已连接';
+      label = '实时流已连接';
     } else if (state.sseStatus === 'offline') {
       dot.classList.add('is-offline');
-      txt.textContent = '连接断开';
+      label = '连接断开';
     } else {
       dot.classList.add('is-connecting');
-      txt.textContent = '重连中';
+      label = '重连中';
     }
+    txt.textContent = label;
+    el.setAttribute('title', label);
   }
 
   function renderHeaderBrainAndAssistant() {
@@ -723,7 +835,7 @@
       return !c.status || c.status === 'open';
     }).length;
     const activeTasks = state.tasks.filter(function (t) {
-      return t.status !== 'done';
+      return t.status !== 'delivered' && t.status !== 'archived';
     }).length;
 
     const pBadge = document.getElementById('nav-count-proactive');
@@ -791,7 +903,7 @@
               '<p class="proactive-summary">' + summary + '</p>' +
               (rec ? '<p class="proactive-rec">建议动作：' + rec + '</p>' : '') +
               '<div class="proactive-actions">' +
-              '<button type="button" class="btn btn-primary btn-xs" data-proactive-action="approve" data-card-id="' + id + '">批准 / 派发</button>' +
+              '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="approve" data-card-id="' + id + '">批准 / 派发</button>' +
               '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="spawn" data-card-id="' + id + '">自动开新对话</button>' +
               '<button type="button" class="btn btn-quiet btn-xs" data-proactive-ask="' + id + '">' +
               escapeHtml(getAssistantName() === '总助理' ? '在右侧问助理' : '在右侧问 ' + getAssistantName()) +
@@ -805,10 +917,12 @@
       }
     }
 
-    // Active / attention tasks
+    // Active / attention tasks (excluding delivered and archived)
     const ovTasksEl = document.getElementById('overview-tasks-list');
     const ovCountEl = document.getElementById('overview-tasks-count');
-    const attentionTasks = state.tasks.filter(function (t) { return t.status !== 'done'; });
+    const attentionTasks = state.tasks.filter(function (t) {
+      return t.status !== 'delivered' && t.status !== 'archived';
+    });
     if (ovCountEl) ovCountEl.textContent = String(attentionTasks.length);
 
     if (ovTasksEl) {
@@ -827,11 +941,14 @@
               '<div class="row-sub">' +
               '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
               '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
+              renderWorkflowStepper(t, { compact: true }) +
               '</div>' +
               '</div>' +
+              '<div class="row-right">' +
               '<div class="btn-group">' +
               '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
               '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
+              '</div>' +
               '</div>' +
               '</button>'
             );
@@ -877,10 +994,12 @@
 
   function renderTasksView() {
     const container = document.getElementById('tasks-container');
+    const countBadge = document.getElementById('tasks-count');
     if (!container) return;
 
     const query = state.taskSearch.trim().toLowerCase();
     const filtered = state.tasks.filter(function (t) {
+      if (!state.showArchived && t.status === 'archived') return false;
       if (state.taskFilter !== 'all' && t.status !== state.taskFilter) return false;
       if (query) {
         const hay = (t.id + ' ' + t.title + ' ' + t.hand + ' ' + t.notes).toLowerCase();
@@ -888,6 +1007,8 @@
       }
       return true;
     });
+
+    if (countBadge) countBadge.textContent = String(filtered.length);
 
     if (state.snapshotStatus === 'loading') {
       container.innerHTML = '<div class="panel-box panel-pad"><div class="skeleton-line"></div></div>';
@@ -906,7 +1027,7 @@
             const doneCount = t.checklist.filter(function (c) { return c.done; }).length;
             const checkMeta = t.checklist.length > 0 ? '清单 ' + doneCount + '/' + t.checklist.length : '';
             return (
-              '<button type="button" class="list-row list-row-btn" data-open-task="' + escapeHtml(t.id) + '">' +
+              '<button type="button" class="list-row list-row-btn' + (t.status === 'archived' ? ' is-archived' : '') + '" data-open-task="' + escapeHtml(t.id) + '">' +
               '<div class="row-main">' +
               '<span class="row-title">' + escapeHtml(t.title) + '</span>' +
               '<div class="row-sub">' +
@@ -914,11 +1035,14 @@
               '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
               (checkMeta ? '<span class="tabular">' + escapeHtml(checkMeta) + '</span>' : '') +
               (t.conversation_id ? '<span class="mono-id">对话: ' + escapeHtml(t.conversation_id.slice(0, 8)) + '</span>' : '') +
+              renderWorkflowStepper(t, { compact: true }) +
               '</div>' +
               '</div>' +
+              '<div class="row-right">' +
               '<div class="btn-group">' +
               '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
               '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
+              '</div>' +
               '</div>' +
               '</button>'
             );
@@ -928,8 +1052,12 @@
       return;
     }
 
-    // Kanban Board
-    const cols = state.taskFilter === 'all' ? KANBAN_COLUMNS : [state.taskFilter];
+    // Kanban / Workflow Board
+    let cols = state.taskFilter === 'all' ? KANBAN_COLUMNS.slice() : [state.taskFilter];
+    if (state.taskFilter === 'all' && state.showArchived) {
+      cols.push('archived');
+    }
+
     container.innerHTML =
       '<div class="kanban-board">' +
       cols
@@ -938,7 +1066,10 @@
           return (
             '<div class="kanban-col">' +
             '<div class="kanban-col-head">' +
+            '<span class="kanban-col-title">' +
+            '<span class="stage-dot is-' + escapeHtml(colStatus) + '" aria-hidden="true"></span>' +
             '<span>' + escapeHtml(STATUS_LABELS[colStatus] || colStatus) + '</span>' +
+            '</span>' +
             '<span class="count-pill tabular">' + items.length + '</span>' +
             '</div>' +
             '<div class="kanban-cards">' +
@@ -948,12 +1079,13 @@
                   .map(function (t) {
                     const doneCount = t.checklist.filter(function (c) { return c.done; }).length;
                     return (
-                      '<button type="button" class="task-card" data-open-task="' + escapeHtml(t.id) + '">' +
+                      '<button type="button" class="task-card' + (t.status === 'archived' ? ' is-archived' : '') + '" data-open-task="' + escapeHtml(t.id) + '">' +
                       '<div class="task-card-top">' +
                       '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
                       '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
                       '</div>' +
                       '<div class="task-card-title">' + escapeHtml(t.title) + '</div>' +
+                      renderWorkflowStepper(t, { compact: true }) +
                       '<div class="task-card-foot">' +
                       '<span>' + escapeHtml(t.hand) + '</span>' +
                       (t.checklist.length > 0
@@ -981,32 +1113,32 @@
     const brainsGrid = document.getElementById('brains-grid');
     if (brainsGrid) {
       if (state.pools.brains.length === 0) {
-        brainsGrid.innerHTML = '<div class="panel-box empty-state"><p>暂无主脑配置数据</p></div>';
+        brainsGrid.innerHTML = '<div class="empty-state"><p>暂无主脑配置数据</p></div>';
       } else {
         brainsGrid.innerHTML = state.pools.brains
           .map(function (b) {
             const id = escapeHtml(b.id);
             const isPrimary = Boolean(b.primary);
             return (
-              '<div class="pool-card">' +
-              '<div class="pool-card-head">' +
-              '<div>' +
-              '<div class="pool-card-name">' + escapeHtml(b.label) + '</div>' +
-              '<div class="pool-card-id">' + id + '</div>' +
-              '</div>' +
-              '<div class="btn-group">' +
+              '<div class="fleet-row">' +
+              '<div class="fleet-row-left">' +
+              '<span class="fleet-dot' + (b.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
+              '<div class="fleet-meta">' +
+              '<div class="fleet-title-line">' +
+              '<span class="fleet-name">' + escapeHtml(b.label) + '</span>' +
+              '<span class="mono-id">' + id + '</span>' +
               (isPrimary ? '<span class="status-badge is-info">当前主脑</span>' : '') +
-              '<span class="status-badge ' + (b.enabled ? 'is-success' : '') + '">' + (b.enabled ? '已启用' : '已停用') + '</span>' +
+              '</div>' +
+              (b.description ? '<p class="fleet-desc">' + escapeHtml(b.description) + '</p>' : '') +
               '</div>' +
               '</div>' +
-              (b.description ? '<p class="muted-copy">' + escapeHtml(b.description) + '</p>' : '') +
-              '<div class="pool-card-actions">' +
-              '<button type="button" class="btn btn-secondary btn-xs" data-pool-toggle="brains" data-pool-id="' + id + '" data-enabled="' + (b.enabled ? '1' : '0') + '">' +
+              '<div class="fleet-row-right">' +
+              (!isPrimary
+                ? '<button type="button" class="btn btn-secondary btn-xs" data-set-primary="' + id + '">设为主脑</button>'
+                : '') +
+              '<button type="button" class="btn ' + (b.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="brains" data-pool-id="' + id + '" data-enabled="' + (b.enabled ? '1' : '0') + '">' +
               (b.enabled ? '停用' : '启用') +
               '</button>' +
-              (!isPrimary
-                ? '<button type="button" class="btn btn-primary btn-xs" data-set-primary="' + id + '">设为主脑</button>'
-                : '') +
               '</div>' +
               '</div>'
             );
@@ -1027,18 +1159,23 @@
           const id = escapeHtml(item.id);
           const isClaudeAuto = item.id === 'claude_auto';
           return (
-            '<div class="toggle-row">' +
-            '<div class="toggle-info">' +
-            '<div class="toggle-title-line">' +
-            '<strong>' + escapeHtml(item.label) + '</strong>' +
+            '<div class="fleet-row">' +
+            '<div class="fleet-row-left">' +
+            '<span class="fleet-dot' + (item.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
+            '<div class="fleet-meta">' +
+            '<div class="fleet-title-line">' +
+            '<span class="fleet-name">' + escapeHtml(item.label) + '</span>' +
             '<span class="mono-id">' + id + '</span>' +
             (isClaudeAuto ? '<span class="status-badge is-warning">默认关闭保护</span>' : '') +
             '</div>' +
-            (item.description ? '<span class="muted-copy">' + escapeHtml(item.description) + '</span>' : '') +
+            (item.description ? '<p class="fleet-desc">' + escapeHtml(item.description) + '</p>' : '') +
             '</div>' +
-            '<button type="button" class="btn ' + (item.enabled ? 'btn-secondary' : 'btn-quiet') + ' btn-xs" data-pool-toggle="' + poolName + '" data-pool-id="' + id + '" data-enabled="' + (item.enabled ? '1' : '0') + '">' +
-            (item.enabled ? '已启用 · 停用' : '已停用 · 启用') +
+            '</div>' +
+            '<div class="fleet-row-right">' +
+            '<button type="button" class="btn ' + (item.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="' + poolName + '" data-pool-id="' + id + '" data-enabled="' + (item.enabled ? '1' : '0') + '">' +
+            (item.enabled ? '停用' : '启用') +
             '</button>' +
+            '</div>' +
             '</div>'
           );
         })
@@ -1060,7 +1197,7 @@
     if (!list) return;
 
     if (state.conversationsStatus === 'loading') {
-      list.innerHTML = '<div class="list-row"><div class="skeleton-line" style="width:60%"></div></div>';
+      list.innerHTML = '<div class="fleet-row"><div class="skeleton-line" style="width:60%"></div></div>';
       return;
     }
     const items = state.conversationsData.items || [];
@@ -1079,15 +1216,20 @@
         const rs = String(c.runState || c.status || 'IDLE').toUpperCase();
         const isRunning = rs === 'RUNNING' || rs === 'ACTIVE';
         return (
-          '<div class="list-row">' +
-          '<div class="row-main">' +
-          '<span class="row-title">' + escapeHtml(c.title || c.summary || c.id || '未命名对话') + '</span>' +
-          '<div class="row-sub">' +
+          '<div class="fleet-row">' +
+          '<div class="fleet-row-left">' +
+          '<span class="fleet-dot' + (isRunning ? ' is-active' : '') + '" aria-hidden="true"></span>' +
+          '<div class="fleet-meta">' +
+          '<div class="fleet-title-line">' +
+          '<span class="fleet-name">' + escapeHtml(c.title || c.summary || c.id || '未命名对话') + '</span>' +
           '<span class="mono-id">' + escapeHtml(c.id || '') + '</span>' +
-          '<span>更新: ' + escapeHtml(formatDateTime(c.updateTime || c.updated_at)) + '</span>' +
+          '</div>' +
+          '<p class="fleet-desc">更新: ' + escapeHtml(formatDateTime(c.updateTime || c.updated_at)) + '</p>' +
           '</div>' +
           '</div>' +
+          '<div class="fleet-row-right">' +
           '<span class="status-badge ' + (isRunning ? 'is-info' : '') + '">' + escapeHtml(rs) + '</span>' +
+          '</div>' +
           '</div>'
         );
       })
@@ -1300,7 +1442,18 @@
     riskEl.className = 'status-badge ' + riskBadgeClass(task.risk);
 
     document.getElementById('drawer-task-title').textContent = task.title;
-    document.getElementById('drawer-status-select').value = task.status;
+
+    const stepperEl = document.getElementById('drawer-workflow-stepper');
+    if (stepperEl) {
+      stepperEl.innerHTML = renderWorkflowStepper(task, { compact: false });
+    }
+
+    const archiveBtn = document.getElementById('btn-drawer-archive');
+    if (archiveBtn) {
+      archiveBtn.hidden = task.status === 'archived';
+    }
+
+    document.getElementById('drawer-status-select').value = task.status === 'archived' ? 'cancelled' : task.status;
     document.getElementById('drawer-task-hand').textContent = task.hand;
 
     const spawnInfo = document.getElementById('drawer-spawn-info');
@@ -1334,6 +1487,23 @@
     notesEl.textContent = task.notes || '无额外备注';
 
     renderDrawerEvents();
+  }
+
+  async function updateTaskStatus(taskId, newStatus, note) {
+    if (!taskId) return;
+    const payload = { status: newStatus };
+    if (note) payload.note = note;
+    try {
+      await apiFetch('/api/tasks/' + encodeURIComponent(taskId), {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      });
+      await loadSnapshot(true);
+      showToast(newStatus === 'cancelled' ? '任务已归档' : '任务阶段已更新', 'success');
+    } catch (err) {
+      showToast('状态更新失败：' + err.message, 'error');
+      renderTaskDrawerHeaderAndBody();
+    }
   }
 
   async function loadTaskEvents(taskId) {
@@ -1413,8 +1583,8 @@
   function syncBackdrop() {
     const modalOpen = !document.getElementById('create-task-modal').hidden;
     const drawerOpen = !document.getElementById('task-drawer').hidden;
-    const assistantMobileOpen = state.assistantDrawerOpen && window.innerWidth <= 1080;
-    document.getElementById('ui-backdrop').hidden = !(modalOpen || drawerOpen || assistantMobileOpen);
+    const assistantCompactOpen = state.assistantDrawerOpen && window.innerWidth <= 1219;
+    document.getElementById('ui-backdrop').hidden = !(modalOpen || drawerOpen || assistantCompactOpen);
   }
 
   // ---------- Actions & Mutations ----------
@@ -1470,7 +1640,7 @@
       '」（来源：' +
       (card.source || '巡检') +
       '），请帮我分析风险并建议如何处理。';
-    if (window.innerWidth <= 1080) {
+    if (window.innerWidth <= 1219) {
       toggleAssistantDrawer(true);
     }
     input.focus();
@@ -1743,7 +1913,7 @@
           closeTaskDrawer();
           return;
         }
-        if (state.assistantDrawerOpen && window.innerWidth <= 1080) {
+        if (state.assistantDrawerOpen && window.innerWidth <= 1219) {
           toggleAssistantDrawer(false);
         }
       }
@@ -1756,7 +1926,7 @@
       });
     });
 
-    // Tasks filters & mode
+    // Tasks filters, archive toggle & mode
     document.getElementById('task-status-filters').addEventListener('click', function (e) {
       const btn = e.target.closest('[data-status]');
       if (!btn) return;
@@ -1764,6 +1934,11 @@
       document.querySelectorAll('#task-status-filters .filter-pill').forEach(function (p) {
         p.classList.toggle('is-active', p === btn);
       });
+      renderTasksView();
+    });
+
+    document.getElementById('toggle-show-archived').addEventListener('change', function (e) {
+      state.showArchived = Boolean(e.target.checked);
       renderTasksView();
     });
 
@@ -1851,21 +2026,28 @@
       handleBusSweep(false, e.currentTarget);
     });
 
-    // Task Drawer actions
-    document.getElementById('drawer-status-select').addEventListener('change', async function (e) {
+    // Task Drawer actions: interactive 5-stage stepper + status select + archive button
+    document.getElementById('drawer-workflow-stepper').addEventListener('click', function (e) {
+      const stepBtn = e.target.closest('[data-workflow-stage]');
+      if (!stepBtn || !state.drawerTaskId) return;
+      const stage = stepBtn.getAttribute('data-workflow-stage');
+      updateTaskStatus(state.drawerTaskId, stage);
+    });
+
+    document.getElementById('btn-drawer-archive').addEventListener('click', async function (e) {
       if (!state.drawerTaskId) return;
-      const taskId = state.drawerTaskId;
+      const btn = e.currentTarget;
+      setButtonBusy(btn, true, '归档中…');
       try {
-        await apiFetch('/api/tasks/' + encodeURIComponent(taskId), {
-          method: 'PATCH',
-          body: JSON.stringify({ status: e.target.value })
-        });
-        await loadSnapshot(true);
-        showToast('任务状态已更新', 'success');
-      } catch (err) {
-        showToast('状态更新失败：' + err.message, 'error');
-        renderTaskDrawerHeaderAndBody();
+        await updateTaskStatus(state.drawerTaskId, 'cancelled', '用户手动归档旧任务');
+      } finally {
+        setButtonBusy(btn, false);
       }
+    });
+
+    document.getElementById('drawer-status-select').addEventListener('change', function (e) {
+      if (!state.drawerTaskId) return;
+      updateTaskStatus(state.drawerTaskId, e.target.value);
     });
 
     document.getElementById('drawer-checklist').addEventListener('change', async function (e) {

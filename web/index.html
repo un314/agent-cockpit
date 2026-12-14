@@ -23,7 +23,8 @@
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark" id="brand-icon" aria-hidden="true"></span>
-          <span class="brand-title">智能体总控台</span>
+          <span class="brand-title brand-title-full">智能体总控台</span>
+          <span class="brand-title brand-title-compact" aria-hidden="true">总控台</span>
         </div>
 
         <div class="status-pill" id="sse-status" role="status" aria-live="polite" title="实时流状态">
@@ -60,7 +61,7 @@
 
         <button
           type="button"
-          class="btn btn-secondary mobile-only"
+          class="btn btn-secondary"
           id="btn-assistant-drawer"
           aria-label="打开总助理对话"
           title="总助理"
@@ -71,25 +72,25 @@
           <span class="btn-label" id="btn-assistant-drawer-label">总助理</span>
         </button>
 
-        <button type="button" class="btn btn-primary" id="btn-new-task" aria-label="新建并派发任务">
+        <button type="button" class="btn btn-primary" id="btn-new-task" aria-label="新建任务" title="新建任务">
           <span class="btn-icon" id="icon-new-task" aria-hidden="true"></span>
-          <span class="btn-label">新建并派发任务</span>
+          <span class="btn-label">新建任务</span>
           <span class="btn-label-compact" aria-hidden="true">新建</span>
         </button>
       </div>
     </header>
 
-    <!-- Compact Top Tabs for Tablet / Mobile (<= 1080px) -->
+    <!-- Segmented Navigation Bar for Compact Desktop / Tablet / Mobile (<= 1219px) -->
     <nav class="mobile-tabs" aria-label="主视图切换">
-      <button type="button" class="mobile-tab is-active" data-view="overview"><span class="tab-label-full">总览与待拍板</span><span class="tab-label-short">总览</span></button>
-      <button type="button" class="mobile-tab" data-view="tasks"><span class="tab-label-full">任务看板</span><span class="tab-label-short">看板</span></button>
-      <button type="button" class="mobile-tab" data-view="fleet"><span class="tab-label-full">主脑与执行手</span><span class="tab-label-short">三池</span></button>
-      <button type="button" class="mobile-tab" data-view="memory"><span class="tab-label-full">灵魂与记忆</span><span class="tab-label-short">记忆</span></button>
+      <button type="button" class="mobile-tab is-active" data-view="overview"><span class="tab-label-full">总览</span><span class="tab-label-short">总览</span></button>
+      <button type="button" class="mobile-tab" data-view="tasks"><span class="tab-label-full">任务工作流</span><span class="tab-label-short">工作流</span></button>
+      <button type="button" class="mobile-tab" data-view="fleet"><span class="tab-label-full">三池与会话</span><span class="tab-label-short">三池</span></button>
+      <button type="button" class="mobile-tab" data-view="memory"><span class="tab-label-full">灵魂记忆</span><span class="tab-label-short">记忆</span></button>
     </nav>
 
     <!-- 3-Column Workspace -->
     <div class="workspace-grid">
-      <!-- Left Navigation Rail (236px) -->
+      <!-- Left Navigation Rail (220px) -->
       <aside class="left-rail" aria-label="主导航与舰队概览">
         <nav class="rail-nav">
           <button type="button" class="nav-item is-active" data-view="overview">
@@ -99,7 +100,7 @@
           </button>
           <button type="button" class="nav-item" data-view="tasks">
             <span class="nav-icon" data-icon="kanban" aria-hidden="true"></span>
-            <span class="nav-label">任务看板</span>
+            <span class="nav-label">任务工作流</span>
             <span class="nav-count" id="nav-count-tasks" hidden>0</span>
           </button>
           <button type="button" class="nav-item" data-view="fleet">
@@ -154,7 +155,7 @@
                 <span class="btn-label">立即主动巡检</span>
               </button>
             </div>
-            <div id="proactive-list" class="proactive-grid"></div>
+            <div id="proactive-list" class="proactive-list"></div>
           </section>
 
           <!-- Priority 2: Live Tasks & Process Stream -->
@@ -183,42 +184,52 @@
           </section>
         </section>
 
-        <!-- VIEW 2: Tasks Kanban & List -->
+        <!-- VIEW 2: Tasks Workflow Pipeline & List -->
         <section class="view-panel" id="view-tasks" aria-labelledby="heading-tasks" hidden>
           <div class="view-header">
-            <h1 class="view-title" id="heading-tasks">任务看板</h1>
+            <div class="section-title-group">
+              <h1 class="view-title" id="heading-tasks">任务工作流</h1>
+              <span class="count-pill tabular" id="tasks-count">0</span>
+            </div>
             <div class="view-header-actions">
               <div class="segmented" role="group" aria-label="看板视图切换">
                 <button type="button" class="seg-btn is-active" data-task-mode="kanban" id="btn-mode-kanban" aria-pressed="true">
                   <span class="btn-icon" data-icon="kanban" aria-hidden="true"></span>
-                  <span>看板</span>
+                  <span>工作流看板</span>
                 </button>
                 <button type="button" class="seg-btn" data-task-mode="list" id="btn-mode-list" aria-pressed="false">
                   <span class="btn-icon" data-icon="list" aria-hidden="true"></span>
-                  <span>列表</span>
+                  <span>流水列表</span>
                 </button>
               </div>
             </div>
           </div>
 
           <div class="filter-toolbar">
-            <div class="filter-pills" id="task-status-filters" role="group" aria-label="按任务状态筛选">
+            <div class="filter-pills" id="task-status-filters" role="group" aria-label="按任务阶段筛选">
               <button type="button" class="filter-pill is-active" data-status="all">全部</button>
-              <button type="button" class="filter-pill" data-status="pending">待处理/审批</button>
-              <button type="button" class="filter-pill" data-status="in_progress">进行中</button>
-              <button type="button" class="filter-pill" data-status="review">待验收</button>
+              <button type="button" class="filter-pill" data-status="queued">建档</button>
+              <button type="button" class="filter-pill" data-status="pending_approval">审批</button>
+              <button type="button" class="filter-pill" data-status="in_progress">执行</button>
+              <button type="button" class="filter-pill" data-status="review">验收</button>
               <button type="button" class="filter-pill" data-status="blocked">阻塞</button>
-              <button type="button" class="filter-pill" data-status="done">已交付</button>
+              <button type="button" class="filter-pill" data-status="delivered">交付</button>
             </div>
-            <label class="search-field">
-              <span class="search-icon" data-icon="search" aria-hidden="true"></span>
-              <input
-                type="search"
-                id="task-search-input"
-                placeholder="搜索任务 ID、标题或执行手…"
-                aria-label="搜索任务"
-              >
-            </label>
+            <div class="filter-right">
+              <label class="archive-toggle">
+                <input type="checkbox" id="toggle-show-archived">
+                <span>显示已归档</span>
+              </label>
+              <label class="search-field">
+                <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+                <input
+                  type="search"
+                  id="task-search-input"
+                  placeholder="搜索任务 ID、标题或执行手…"
+                  aria-label="搜索任务"
+                >
+              </label>
+            </div>
           </div>
 
           <div id="tasks-container" class="tasks-container"></div>
@@ -238,7 +249,7 @@
 
           <div id="fleet-feedback" class="inline-alert" role="status" hidden></div>
 
-          <!-- Brains Pool -->
+          <!-- Brains Pool (Linear-style Hairline Grouped Rows) -->
           <section class="section-block" aria-labelledby="heading-brains">
             <div class="section-head">
               <h2 class="section-title" id="heading-brains">主脑池（Brains）</h2>
@@ -252,7 +263,7 @@
                 </select>
               </div>
             </div>
-            <div id="brains-grid" class="pool-grid"></div>
+            <div id="brains-grid" class="panel-box fleet-list"></div>
           </section>
 
           <!-- Antigravity Live Conversations -->
@@ -267,7 +278,7 @@
                 <span class="btn-label">刷新对话</span>
               </button>
             </div>
-            <div id="conversations-list" class="conversations-list"></div>
+            <div id="conversations-list" class="panel-box fleet-list"></div>
           </section>
 
           <!-- Hands & Channels Pools -->
@@ -277,14 +288,14 @@
                 <div class="panel-box-head">
                   <h2 class="panel-box-title" id="heading-hands-channels">执行手池（Hands）</h2>
                 </div>
-                <div id="hands-list" class="toggle-list"></div>
+                <div id="hands-list" class="fleet-list"></div>
               </div>
 
               <div class="panel-box">
                 <div class="panel-box-head">
                   <h2 class="panel-box-title">渠道池（Channels）</h2>
                 </div>
-                <div id="channels-list" class="toggle-list"></div>
+                <div id="channels-list" class="fleet-list"></div>
               </div>
             </div>
           </section>
@@ -294,8 +305,8 @@
             <div class="section-head">
               <h2 class="section-title" id="heading-bus-sweep">闭环总线巡检</h2>
               <div class="btn-group">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-bus-dry-run">预览巡检 (Dry Run)</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-bus-sweep">执行闭环巡检</button>
+                <button type="button" class="btn btn-quiet btn-sm" id="btn-bus-dry-run">预览巡检 (Dry Run)</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-bus-sweep">执行闭环巡检</button>
               </div>
             </div>
             <div id="bus-sweep-result" class="panel-box panel-pad">
@@ -394,7 +405,7 @@
         </section>
       </main>
 
-      <!-- Right Persistent Dock: Assistant (380px) -->
+      <!-- Right Persistent Dock: Assistant (360px) -->
       <aside class="assistant-dock" id="assistant-dock" aria-label="总助理对话栏">
         <div class="dock-head">
           <div class="dock-identity">
@@ -406,7 +417,7 @@
           </div>
           <button
             type="button"
-            class="btn btn-icon-only mobile-only"
+            class="btn btn-icon-only mobile-close-btn"
             id="btn-close-assistant-drawer"
             aria-label="关闭总助理对话栏"
           >
@@ -461,23 +472,33 @@
         <span class="mono-id tabular" id="drawer-task-id">TASK</span>
         <span class="status-badge" id="drawer-task-risk">L1</span>
       </div>
-      <button type="button" class="btn btn-icon-only" id="btn-close-drawer" aria-label="关闭任务详情">
-        <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
-      </button>
+      <div class="btn-group">
+        <button type="button" class="btn btn-quiet btn-xs" id="btn-drawer-archive" title="将旧任务归档为已取消">
+          <span class="btn-label">归档旧任务</span>
+        </button>
+        <button type="button" class="btn btn-icon-only" id="btn-close-drawer" aria-label="关闭任务详情">
+          <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
+        </button>
+      </div>
     </div>
 
     <div class="drawer-body" id="drawer-body">
       <h2 class="drawer-title" id="drawer-task-title">任务详情</h2>
 
+      <!-- Interactive 5-Stage Workflow Pipeline -->
+      <div class="drawer-workflow-box" id="drawer-workflow-stepper" aria-label="任务五阶段工作流"></div>
+
       <div class="drawer-controls">
         <label class="field-inline">
           <span>状态</span>
           <select id="drawer-status-select" class="select-input">
-            <option value="pending">待处理/审批</option>
-            <option value="in_progress">进行中</option>
-            <option value="review">待验收</option>
+            <option value="queued">建档 · 待执行</option>
+            <option value="pending_approval">审批 · 待拍板</option>
+            <option value="in_progress">执行 · 进行中</option>
+            <option value="review">验收 · 待核验</option>
             <option value="blocked">阻塞</option>
-            <option value="done">已交付</option>
+            <option value="delivered">交付 · 已完成</option>
+            <option value="cancelled">已归档</option>
           </select>
         </label>
         <div class="field-inline">
@@ -491,7 +512,7 @@
           <option value="flash">flash（轻骑手）</option>
           <option value="pro">pro（深度推理）</option>
         </select>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-drawer-spawn">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-drawer-spawn">
           <span class="btn-icon" data-icon="terminal" aria-hidden="true"></span>
           <span class="btn-label">自动新建 Antigravity 对话执行</span>
         </button>
