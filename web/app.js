@@ -99,8 +99,14 @@
   let eventSource = null;
   let snapshotRefreshTimer = null;
   let snapshotInFlight = false;
+  let snapshotPendingAfterFlight = false;
+  let sseRenderTimer = null;
+  let sseDrawerRenderTimer = null;
   let sseConnectedAt = 0;
   let drawerEventsToken = 0;
+
+  const MAX_TOAST_COUNT = 2;
+  const SSE_COALESCE_MS = 250;
 
   // ---------- Helpers ----------
 
@@ -386,6 +392,9 @@
   function showToast(message, tone) {
     const container = document.getElementById('toast-container');
     if (!container) return;
+    while (container.children.length >= MAX_TOAST_COUNT && container.firstElementChild) {
+      container.removeChild(container.firstElementChild);
+    }
     const el = document.createElement('div');
     el.className = 'toast' + (tone ? ' is-' + tone : '');
     el.textContent = message;
@@ -573,14 +582,55 @@
       renderAll();
     } finally {
       snapshotInFlight = false;
+      if (snapshotPendingAfterFlight) {
+        snapshotPendingAfterFlight = false;
+        refreshSnapshot();
+      }
     }
   }
 
-  function scheduleSnapshotRefresh() {
+  function refreshSnapshot(immediate) {
+    if (immediate) {
+      if (snapshotRefreshTimer) {
+        window.clearTimeout(snapshotRefreshTimer);
+        snapshotRefreshTimer = null;
+      }
+      if (snapshotInFlight) {
+        snapshotPendingAfterFlight = true;
+        return;
+      }
+      loadSnapshot(true);
+      return;
+    }
     if (snapshotRefreshTimer) window.clearTimeout(snapshotRefreshTimer);
     snapshotRefreshTimer = window.setTimeout(function () {
+      snapshotRefreshTimer = null;
+      if (snapshotInFlight) {
+        snapshotPendingAfterFlight = true;
+        return;
+      }
       loadSnapshot(true);
-    }, 350);
+    }, SSE_COALESCE_MS);
+  }
+
+  function scheduleSnapshotRefresh() {
+    refreshSnapshot(false);
+  }
+
+  function scheduleEventStreamRender() {
+    if (sseRenderTimer) return;
+    sseRenderTimer = window.setTimeout(function () {
+      sseRenderTimer = null;
+      safeRender('实时事件流', 'global-event-stream', renderGlobalEventStream);
+    }, SSE_COALESCE_MS);
+  }
+
+  function scheduleDrawerEventsRender() {
+    if (sseDrawerRenderTimer) return;
+    sseDrawerRenderTimer = window.setTimeout(function () {
+      sseDrawerRenderTimer = null;
+      safeRender('任务过程流', 'drawer-events', renderDrawerEvents);
+    }, SSE_COALESCE_MS);
   }
 
   function mergeEvents(list) {
@@ -612,21 +662,21 @@
     const exists = state.events.some(function (e) { return e.id === item.id; });
     if (!exists) {
       state.events = [item].concat(state.events).slice(0, 200);
-      renderGlobalEventStream();
+      scheduleEventStreamRender();
     }
 
     if (state.drawerTaskId && item.task_id === state.drawerTaskId) {
       const dup = state.drawerEvents.some(function (e) { return e.id === item.id; });
       if (!dup) {
         state.drawerEvents = [item].concat(state.drawerEvents);
-        renderDrawerEvents();
+        scheduleDrawerEventsRender();
       }
     }
 
     const isReplayWindow = sseConnectedAt > 0 && Date.now() - sseConnectedAt < 1500;
     const t = String(item.type).toLowerCase();
     if (!isReplayWindow && (t.includes('task') || t.includes('pool') || t.includes('proactive') || t.includes('brain'))) {
-      scheduleSnapshotRefresh();
+      refreshSnapshot();
     }
   }
 
@@ -756,20 +806,55 @@
     renderConversations();
   }
 
-  // ---------- Rendering ----------
+  // ---------- Rendering & Isolation ----------
+
+  function safeRender(label, containerId, fn) {
+    const container = containerId ? document.getElementById(containerId) : null;
+    if (container) {
+      const prevFallback = container.querySelector(':scope > .safe-render-fallback');
+      if (prevFallback) prevFallback.remove();
+      Array.prototype.forEach.call(container.children, function (child) {
+        if (child.getAttribute('data-safe-render-hidden') === '1') {
+          child.style.display = child.getAttribute('data-prev-display') || '';
+          child.removeAttribute('data-safe-render-hidden');
+          child.removeAttribute('data-prev-display');
+        }
+      });
+    }
+    try {
+      return fn();
+    } catch (err) {
+      console.warn('[AgentCockpit][safeRender] ' + (label || '模块') + ' 渲染异常，已自动隔离:', err);
+      if (container) {
+        Array.prototype.forEach.call(container.children, function (child) {
+          if (!child.classList.contains('safe-render-fallback')) {
+            child.setAttribute('data-prev-display', child.style.display || '');
+            child.setAttribute('data-safe-render-hidden', '1');
+            child.style.display = 'none';
+          }
+        });
+        const box = document.createElement('div');
+        box.className = 'safe-render-fallback';
+        box.setAttribute('role', 'status');
+        box.textContent = label ? label + '：该区域渲染异常，已自动隔离' : '该区域渲染异常，已自动隔离';
+        container.appendChild(box);
+      }
+      return undefined;
+    }
+  }
 
   function renderAll() {
-    renderSSEStatus();
-    renderHeaderBrainAndAssistant();
-    renderGlobalError();
-    renderNavCountsAndHealth();
-    renderOverviewView();
-    renderTasksView();
-    renderFleetView();
-    renderMemoryView();
-    populateCreateHandSelect();
+    safeRender('实时流状态', 'sse-status', renderSSEStatus);
+    safeRender('顶栏与助理标识', null, renderHeaderBrainAndAssistant);
+    safeRender('全局告警栏', 'global-error-banner', renderGlobalError);
+    safeRender('侧栏导航计数', 'rail-fleet-summary', renderNavCountsAndHealth);
+    safeRender('总览与待拍板', 'view-overview', renderOverviewView);
+    safeRender('任务工作流', 'view-tasks', renderTasksView);
+    safeRender('算力与渠道调度', 'view-fleet', renderFleetView);
+    safeRender('灵魂与交接记忆', 'view-memory', renderMemoryView);
+    safeRender('执行手选项', 'create-hand', populateCreateHandSelect);
     if (state.drawerTaskId) {
-      renderTaskDrawerHeaderAndBody();
+      safeRender('任务详情抽屉', 'drawer-body', renderTaskDrawerHeaderAndBody);
     }
   }
 
@@ -1052,120 +1137,124 @@
   }
 
   function renderOverviewView() {
-    renderOverviewCharts();
+    safeRender('总览态势可视化', 'overview-viz-section', renderOverviewCharts);
 
-    const proactiveEl = document.getElementById('proactive-list');
-    const countEl = document.getElementById('proactive-open-count');
-    const openCards = state.proactiveCards.filter(function (c) {
-      return !c.status || c.status === 'open';
-    });
-    if (countEl) countEl.textContent = String(openCards.length);
+    safeRender('主动待拍板', 'proactive-list', function () {
+      const proactiveEl = document.getElementById('proactive-list');
+      const countEl = document.getElementById('proactive-open-count');
+      const openCards = state.proactiveCards.filter(function (c) {
+        return !c.status || c.status === 'open';
+      });
+      if (countEl) countEl.textContent = String(openCards.length);
 
-    if (proactiveEl) {
-      if (state.snapshotStatus === 'loading') {
-        proactiveEl.innerHTML =
-          '<div class="proactive-card"><div class="skeleton-line"></div><div class="skeleton-line"></div></div>';
-      } else if (openCards.length === 0) {
-        proactiveEl.innerHTML =
-          '<div class="panel-box empty-state">' +
-          '<p>当前无需拍板项</p>' +
-          '<button type="button" class="btn btn-secondary btn-sm" id="btn-empty-scan">立即主动巡检</button>' +
-          '</div>';
-        const emptyBtn = document.getElementById('btn-empty-scan');
-        if (emptyBtn) {
-          emptyBtn.addEventListener('click', function () { triggerProactiveScan(emptyBtn); });
+      if (proactiveEl) {
+        if (state.snapshotStatus === 'loading') {
+          proactiveEl.innerHTML =
+            '<div class="proactive-card"><div class="skeleton-line"></div><div class="skeleton-line"></div></div>';
+        } else if (openCards.length === 0) {
+          proactiveEl.innerHTML =
+            '<div class="panel-box empty-state">' +
+            '<p>当前无需拍板项</p>' +
+            '<button type="button" class="btn btn-secondary btn-sm" id="btn-empty-scan">立即主动巡检</button>' +
+            '</div>';
+          const emptyBtn = document.getElementById('btn-empty-scan');
+          if (emptyBtn) {
+            emptyBtn.addEventListener('click', function () { triggerProactiveScan(emptyBtn); });
+          }
+        } else {
+          proactiveEl.innerHTML = openCards
+            .map(function (card) {
+              const id = escapeHtml(card.id);
+              const source = escapeHtml(card.source || '巡检雷达');
+              const priority = escapeHtml(card.priority || card.level || 'P2');
+              const pCls = priorityBadgeClass(card.priority || card.level);
+              const summary = escapeHtml(card.summary || card.title || '待决策事项');
+              const rec = escapeHtml(card.recommended_action || card.recommendation || card.detail || '');
+              return (
+                '<article class="proactive-card" data-card-id="' + id + '">' +
+                '<div class="proactive-meta">' +
+                '<span class="proactive-source">' + source + '</span>' +
+                '<span class="status-badge ' + pCls + '">' + priority + '</span>' +
+                '</div>' +
+                '<p class="proactive-summary">' + summary + '</p>' +
+                (rec ? '<p class="proactive-rec">建议动作：' + rec + '</p>' : '') +
+                '<div class="proactive-actions">' +
+                '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="approve" data-card-id="' + id + '">批准 / 派发</button>' +
+                '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="spawn" data-card-id="' + id + '">自动开新对话</button>' +
+                '<button type="button" class="btn btn-quiet btn-xs" data-proactive-ask="' + id + '">' +
+                escapeHtml(getAssistantName() === '总助理' ? '在右侧问助理' : '在右侧问 ' + getAssistantName()) +
+                '</button>' +
+                '<button type="button" class="btn btn-danger-quiet btn-xs" data-proactive-action="dismiss" data-card-id="' + id + '">忽略</button>' +
+                '</div>' +
+                '</article>'
+              );
+            })
+            .join('');
         }
-      } else {
-        proactiveEl.innerHTML = openCards
-          .map(function (card) {
-            const id = escapeHtml(card.id);
-            const source = escapeHtml(card.source || '巡检雷达');
-            const priority = escapeHtml(card.priority || card.level || 'P2');
-            const pCls = priorityBadgeClass(card.priority || card.level);
-            const summary = escapeHtml(card.summary || card.title || '待决策事项');
-            const rec = escapeHtml(card.recommended_action || card.recommendation || card.detail || '');
-            return (
-              '<article class="proactive-card" data-card-id="' + id + '">' +
-              '<div class="proactive-meta">' +
-              '<span class="proactive-source">' + source + '</span>' +
-              '<span class="status-badge ' + pCls + '">' + priority + '</span>' +
-              '</div>' +
-              '<p class="proactive-summary">' + summary + '</p>' +
-              (rec ? '<p class="proactive-rec">建议动作：' + rec + '</p>' : '') +
-              '<div class="proactive-actions">' +
-              '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="approve" data-card-id="' + id + '">批准 / 派发</button>' +
-              '<button type="button" class="btn btn-secondary btn-xs" data-proactive-action="spawn" data-card-id="' + id + '">自动开新对话</button>' +
-              '<button type="button" class="btn btn-quiet btn-xs" data-proactive-ask="' + id + '">' +
-              escapeHtml(getAssistantName() === '总助理' ? '在右侧问助理' : '在右侧问 ' + getAssistantName()) +
-              '</button>' +
-              '<button type="button" class="btn btn-danger-quiet btn-xs" data-proactive-action="dismiss" data-card-id="' + id + '">忽略</button>' +
-              '</div>' +
-              '</article>'
-            );
-          })
-          .join('');
       }
-    }
-
-    // Active / attention tasks (excluding delivered and archived)
-    const ovTasksEl = document.getElementById('overview-tasks-list');
-    const ovCountEl = document.getElementById('overview-tasks-count');
-    const attentionTasks = state.tasks.filter(function (t) {
-      return t.status !== 'delivered' && t.status !== 'archived';
     });
-    if (ovCountEl) ovCountEl.textContent = String(attentionTasks.length);
 
-    if (ovTasksEl) {
-      if (state.snapshotStatus === 'loading') {
-        ovTasksEl.innerHTML = '<div class="list-row"><div class="skeleton-line" style="width:70%"></div></div>';
-      } else if (attentionTasks.length === 0) {
-        ovTasksEl.innerHTML = '<div class="empty-state"><p>暂无活跃任务</p></div>';
-      } else {
-        ovTasksEl.innerHTML = attentionTasks
-          .slice(0, 12)
-          .map(function (t) {
-            const ins = getTaskInsightsSafe(t);
-            const barColor = t.status === 'blocked'
-              ? 'var(--stage-blocked)'
-              : t.status === 'review'
-                ? 'var(--stage-review)'
-                : t.status === 'pending_approval'
-                  ? 'var(--stage-approval)'
-                  : 'var(--stage-running)';
-            return (
-              '<button type="button" class="list-row list-row-btn" data-open-task="' + escapeHtml(t.id) + '">' +
-              '<div class="row-main">' +
-              '<div class="row-title-line">' +
-              '<span class="row-title">' + escapeHtml(t.title) + '</span>' +
-              '<span class="importance-chip ' + escapeHtml(ins.importance.badgeClass) + '">' + escapeHtml(ins.importance.shortLabel) + '·' + escapeHtml(ins.importance.risk) + '</span>' +
-              '<span class="weight-chip tabular">占 ' + ins.weightPct + '%</span>' +
-              '</div>' +
-              '<div class="task-card-purpose">' + escapeHtml(ins.purpose) + '</div>' +
-              '<div class="task-card-progress">' +
-              '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + Math.max(ins.progressPct, 4) + '%;background:' + barColor + ';"></div></div>' +
-              '<span class="task-progress-pct tabular">' + ins.progressPct + '%</span>' +
-              '<span class="task-card-eta">' + escapeHtml(ins.etaText) + '</span>' +
-              '</div>' +
-              '<div class="row-sub">' +
-              '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
-              '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
-              renderWorkflowStepper(t, { compact: true }) +
-              renderInsightFactorsHtml(ins.factors, 2) +
-              '</div>' +
-              '</div>' +
-              '<div class="row-right">' +
-              '<div class="btn-group">' +
-              '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
-              '</div>' +
-              '</div>' +
-              '</button>'
-            );
-          })
-          .join('');
+    safeRender('活跃与需关注任务', 'overview-tasks-list', function () {
+      // Active / attention tasks (excluding delivered and archived)
+      const ovTasksEl = document.getElementById('overview-tasks-list');
+      const ovCountEl = document.getElementById('overview-tasks-count');
+      const attentionTasks = state.tasks.filter(function (t) {
+        return t.status !== 'delivered' && t.status !== 'archived';
+      });
+      if (ovCountEl) ovCountEl.textContent = String(attentionTasks.length);
+
+      if (ovTasksEl) {
+        if (state.snapshotStatus === 'loading') {
+          ovTasksEl.innerHTML = '<div class="list-row"><div class="skeleton-line" style="width:70%"></div></div>';
+        } else if (attentionTasks.length === 0) {
+          ovTasksEl.innerHTML = '<div class="empty-state"><p>暂无活跃任务</p></div>';
+        } else {
+          ovTasksEl.innerHTML = attentionTasks
+            .slice(0, 12)
+            .map(function (t) {
+              const ins = getTaskInsightsSafe(t);
+              const barColor = t.status === 'blocked'
+                ? 'var(--stage-blocked)'
+                : t.status === 'review'
+                  ? 'var(--stage-review)'
+                  : t.status === 'pending_approval'
+                    ? 'var(--stage-approval)'
+                    : 'var(--stage-running)';
+              return (
+                '<button type="button" class="list-row list-row-btn" data-open-task="' + escapeHtml(t.id) + '">' +
+                '<div class="row-main">' +
+                '<div class="row-title-line">' +
+                '<span class="row-title">' + escapeHtml(t.title) + '</span>' +
+                '<span class="importance-chip ' + escapeHtml(ins.importance.badgeClass) + '">' + escapeHtml(ins.importance.shortLabel) + '·' + escapeHtml(ins.importance.risk) + '</span>' +
+                '<span class="weight-chip tabular">占 ' + ins.weightPct + '%</span>' +
+                '</div>' +
+                '<div class="task-card-purpose">' + escapeHtml(ins.purpose) + '</div>' +
+                '<div class="task-card-progress">' +
+                '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + Math.max(ins.progressPct, 4) + '%;background:' + barColor + ';"></div></div>' +
+                '<span class="task-progress-pct tabular">' + ins.progressPct + '%</span>' +
+                '<span class="task-card-eta">' + escapeHtml(ins.etaText) + '</span>' +
+                '</div>' +
+                '<div class="row-sub">' +
+                '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
+                '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
+                renderWorkflowStepper(t, { compact: true }) +
+                renderInsightFactorsHtml(ins.factors, 2) +
+                '</div>' +
+                '</div>' +
+                '<div class="row-right">' +
+                '<div class="btn-group">' +
+                '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
+                '</div>' +
+                '</div>' +
+                '</button>'
+              );
+            })
+            .join('');
+        }
       }
-    }
+    });
 
-    renderGlobalEventStream();
+    safeRender('全局实时事件流', 'global-event-stream', renderGlobalEventStream);
   }
 
   function renderGlobalEventStream() {
@@ -1208,12 +1297,8 @@
     renderTasksView();
   }
 
-  function renderTasksView() {
+  function renderTasksPipelineViz() {
     const pipelineEl = document.getElementById('tasks-pipeline-viz');
-    const container = document.getElementById('tasks-container');
-    const countBadge = document.getElementById('tasks-count');
-    if (!container) return;
-
     if (pipelineEl && C && typeof C.renderPipelineBar === 'function') {
       const nonArchivedTasks = state.tasks.filter(function (t) { return t.status !== 'archived'; });
       const stageCounts = buildStageCounts(nonArchivedTasks);
@@ -1222,6 +1307,12 @@
         activeFilter: state.taskFilter
       });
     }
+  }
+
+  function renderTasks() {
+    const container = document.getElementById('tasks-container');
+    const countBadge = document.getElementById('tasks-count');
+    if (!container) return;
 
     const query = state.taskSearch.trim().toLowerCase();
     const filtered = state.tasks.filter(function (t) {
@@ -1356,6 +1447,11 @@
       '</div>';
   }
 
+  function renderTasksView() {
+    safeRender('任务流转条', 'tasks-pipeline-viz', renderTasksPipelineViz);
+    safeRender('任务看板与列表', 'tasks-container', renderTasks);
+  }
+
   function renderFleetCharts() {
     const poolsEl = document.getElementById('viz-fleet-pools');
     const loadEl = document.getElementById('viz-fleet-load');
@@ -1398,61 +1494,63 @@
   }
 
   function renderFleetView() {
-    renderFleetCharts();
+    safeRender('核心资源启用与负载图表', 'fleet-viz-section', renderFleetCharts);
 
     const modeSelect = document.getElementById('brain-mode-select');
     if (modeSelect && state.pools.brainMode) {
       modeSelect.value = state.pools.brainMode;
     }
 
-    const brainsGrid = document.getElementById('brains-grid');
-    const activeBrainsCount = state.pools.brains.filter(function (x) { return x.enabled; }).length;
-    if (brainsGrid) {
-      if (state.pools.brains.length === 0) {
-        brainsGrid.innerHTML = '<div class="empty-state"><p>暂无主脑配置数据</p></div>';
-      } else {
-        brainsGrid.innerHTML = state.pools.brains
-          .map(function (b) {
-            const id = escapeHtml(b.id);
-            const labelSafe = escapeHtml(b.label);
-            const descText = b.description || b.role || '';
-            const isPrimary = Boolean(b.primary);
-            const isSoleActive = Boolean(b.enabled && activeBrainsCount <= 1);
-            const removeTitle = isSoleActive
-              ? '至少保留 1 个开启的主脑，请先启用其他主脑后再移除'
-              : '从当前调度列表中移除';
-            return (
-              '<div class="fleet-row">' +
-              '<div class="fleet-row-left">' +
-              '<span class="fleet-dot' + (b.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
-              '<div class="fleet-meta">' +
-              '<div class="fleet-title-line">' +
-              '<span class="fleet-name">' + labelSafe + '</span>' +
-              '<span class="mono-id">' + id + '</span>' +
-              (isPrimary ? '<span class="status-badge is-info">当前主脑</span>' : '') +
-              '</div>' +
-              (descText ? '<p class="fleet-desc">' + escapeHtml(descText) + '</p>' : '') +
-              '</div>' +
-              '</div>' +
-              '<div class="fleet-row-right">' +
-              (!isPrimary
-                ? '<button type="button" class="btn btn-secondary btn-xs" data-set-primary="' + id + '">设为主脑</button>'
-                : '') +
-              '<button type="button" class="btn ' + (b.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="brains" data-pool-id="' + id + '" data-enabled="' + (b.enabled ? '1' : '0') + '">' +
-              (b.enabled ? '停用' : '启用') +
-              '</button>' +
-              '<button type="button" class="btn btn-quiet btn-xs btn-remove-member" data-pool-remove="brains" data-pool-id="' + id + '" data-pool-label="' + labelSafe + '"' +
-              (isSoleActive ? ' disabled' : '') +
-              ' title="' + escapeHtml(removeTitle) + '">' +
-              '移除' +
-              '</button>' +
-              '</div>' +
-              '</div>'
-            );
-          })
-          .join('');
+    safeRender('决策主脑列表', 'brains-grid', function () {
+      const brainsGrid = document.getElementById('brains-grid');
+      const activeBrainsCount = state.pools.brains.filter(function (x) { return x.enabled; }).length;
+      if (brainsGrid) {
+        if (state.pools.brains.length === 0) {
+          brainsGrid.innerHTML = '<div class="empty-state"><p>暂无主脑配置数据</p></div>';
+        } else {
+          brainsGrid.innerHTML = state.pools.brains
+            .map(function (b) {
+              const id = escapeHtml(b.id);
+              const labelSafe = escapeHtml(b.label);
+              const descText = b.description || b.role || '';
+              const isPrimary = Boolean(b.primary);
+              const isSoleActive = Boolean(b.enabled && activeBrainsCount <= 1);
+              const removeTitle = isSoleActive
+                ? '至少保留 1 个开启的主脑，请先启用其他主脑后再移除'
+                : '从当前调度列表中移除';
+              return (
+                '<div class="fleet-row">' +
+                '<div class="fleet-row-left">' +
+                '<span class="fleet-dot' + (b.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
+                '<div class="fleet-meta">' +
+                '<div class="fleet-title-line">' +
+                '<span class="fleet-name">' + labelSafe + '</span>' +
+                '<span class="mono-id">' + id + '</span>' +
+                (isPrimary ? '<span class="status-badge is-info">当前主脑</span>' : '') +
+                '</div>' +
+                (descText ? '<p class="fleet-desc">' + escapeHtml(descText) + '</p>' : '') +
+                '</div>' +
+                '</div>' +
+                '<div class="fleet-row-right">' +
+                (!isPrimary
+                  ? '<button type="button" class="btn btn-secondary btn-xs" data-set-primary="' + id + '">设为主脑</button>'
+                  : '') +
+                '<button type="button" class="btn ' + (b.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="brains" data-pool-id="' + id + '" data-enabled="' + (b.enabled ? '1' : '0') + '">' +
+                (b.enabled ? '停用' : '启用') +
+                '</button>' +
+                '<button type="button" class="btn btn-quiet btn-xs btn-remove-member" data-pool-remove="brains" data-pool-id="' + id + '" data-pool-label="' + labelSafe + '"' +
+                (isSoleActive ? ' disabled' : '') +
+                ' title="' + escapeHtml(removeTitle) + '">' +
+                '移除' +
+                '</button>' +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('');
+        }
       }
-    }
+    });
 
     function renderTogglePool(containerId, poolName, items) {
       const el = document.getElementById(containerId);
@@ -1498,9 +1596,13 @@
         .join('');
     }
 
-    renderTogglePool('hands-list', 'hands', state.pools.hands);
-    renderTogglePool('channels-list', 'channels', state.pools.channels);
-    renderConversations();
+    safeRender('执行工具列表', 'hands-list', function () {
+      renderTogglePool('hands-list', 'hands', state.pools.hands);
+    });
+    safeRender('通知与接入渠道列表', 'channels-list', function () {
+      renderTogglePool('channels-list', 'channels', state.pools.channels);
+    });
+    safeRender('Antigravity 实时对话监视器', 'conversations-list', renderConversations);
   }
 
   function renderConversations() {
@@ -1641,7 +1743,7 @@
   }
 
   function renderMemoryView() {
-    renderMemoryCharts();
+    safeRender('记忆与交接分布图表', 'memory-viz-section', renderMemoryCharts);
 
     const dbBadge = document.getElementById('memory-db-badge');
     const soulCard = document.getElementById('soul-card');
@@ -1667,124 +1769,130 @@
       }
     }
 
-    if (soulCard) {
-      if (state.memoryStatus === 'loading') {
-        soulCard.innerHTML = '<div class="skeleton-line" style="width:75%"></div>';
-      } else if (state.memoryStatus === 'error') {
-        soulCard.innerHTML =
-          '<div class="inline-alert is-error" style="margin:0;"><span>' +
-          escapeHtml(state.memoryError) +
-          '</span><button type="button" class="btn btn-secondary btn-xs" id="btn-retry-memory">重试</button></div>';
-        const rBtn = document.getElementById('btn-retry-memory');
-        if (rBtn) rBtn.addEventListener('click', loadMemory);
-      } else if (!soul) {
-        soulCard.innerHTML = '<p class="muted-copy">暂无灵魂引导卡数据。</p>';
-      } else {
-        const traits = Array.isArray(soul.style_traits) ? soul.style_traits : [];
-        soulCard.innerHTML =
-          '<div class="soul-grid">' +
-          '<div class="soul-header">' +
-          '<div class="btn-group">' +
-          '<span class="soul-name">' + escapeHtml(soul.name || '总助理') + '</span>' +
-          '<span class="status-badge is-info">' + escapeHtml(soul.role || 'Chief Assistant') + '</span>' +
-          (soul.relationship_status
-            ? '<span class="status-badge is-success">' + escapeHtml(soul.relationship_status) + '</span>'
-            : '') +
-          '</div>' +
-          '<span class="mono-id">当前算力: ' + escapeHtml(state.pools.primaryBrainLabel) + '</span>' +
-          '</div>' +
-          '<p class="soul-summary">' + escapeHtml(soul.persona_summary || '') + '</p>' +
-          (traits.length > 0
-            ? '<div class="trait-row">' +
-              traits.map(function (tr) { return '<span class="status-badge">' + escapeHtml(tr) + '</span>'; }).join('') +
-              '</div>'
-            : '') +
-          '</div>';
+    safeRender('共享灵魂引导卡', 'soul-card', function () {
+      if (soulCard) {
+        if (state.memoryStatus === 'loading') {
+          soulCard.innerHTML = '<div class="skeleton-line" style="width:75%"></div>';
+        } else if (state.memoryStatus === 'error') {
+          soulCard.innerHTML =
+            '<div class="inline-alert is-error" style="margin:0;"><span>' +
+            escapeHtml(state.memoryError) +
+            '</span><button type="button" class="btn btn-secondary btn-xs" id="btn-retry-memory">重试</button></div>';
+          const rBtn = document.getElementById('btn-retry-memory');
+          if (rBtn) rBtn.addEventListener('click', loadMemory);
+        } else if (!soul) {
+          soulCard.innerHTML = '<p class="muted-copy">暂无灵魂引导卡数据。</p>';
+        } else {
+          const traits = Array.isArray(soul.style_traits) ? soul.style_traits : [];
+          soulCard.innerHTML =
+            '<div class="soul-grid">' +
+            '<div class="soul-header">' +
+            '<div class="btn-group">' +
+            '<span class="soul-name">' + escapeHtml(soul.name || '总助理') + '</span>' +
+            '<span class="status-badge is-info">' + escapeHtml(soul.role || 'Chief Assistant') + '</span>' +
+            (soul.relationship_status
+              ? '<span class="status-badge is-success">' + escapeHtml(soul.relationship_status) + '</span>'
+              : '') +
+            '</div>' +
+            '<span class="mono-id">当前算力: ' + escapeHtml(state.pools.primaryBrainLabel) + '</span>' +
+            '</div>' +
+            '<p class="soul-summary">' + escapeHtml(soul.persona_summary || '') + '</p>' +
+            (traits.length > 0
+              ? '<div class="trait-row">' +
+                traits.map(function (tr) { return '<span class="status-badge">' + escapeHtml(tr) + '</span>'; }).join('') +
+                '</div>'
+              : '') +
+            '</div>';
+        }
       }
-    }
-
-    // Populate kind filter
-    const memories = state.memoryData.workMemories || [];
-    if (kindSelect) {
-      const prev = state.memoryKind;
-      const kinds = Array.from(
-        new Set(memories.map(function (m) { return m.kind || m.category; }).filter(Boolean))
-      );
-      kindSelect.innerHTML =
-        '<option value="all">全部类别</option>' +
-        kinds.map(function (k) { return '<option value="' + escapeHtml(k) + '">' + escapeHtml(k) + '</option>'; }).join('');
-      kindSelect.value = kinds.includes(prev) ? prev : 'all';
-    }
-
-    const mQuery = state.memorySearch.trim().toLowerCase();
-    const filteredMem = memories.filter(function (m) {
-      const k = m.kind || m.category || '';
-      if (state.memoryKind !== 'all' && k !== state.memoryKind) return false;
-      if (mQuery) {
-        const txt = ((m.project || '') + ' ' + k + ' ' + (m.content || m.summary || m.title || '')).toLowerCase();
-        if (!txt.includes(mQuery)) return false;
-      }
-      return true;
     });
 
-    const mCount = document.getElementById('memories-count');
-    if (mCount) mCount.textContent = String(filteredMem.length);
-    if (memoriesList) {
-      if (filteredMem.length === 0) {
-        memoriesList.innerHTML = '<div class="empty-state"><p>暂无匹配的工作记忆</p></div>';
-      } else {
-        memoriesList.innerHTML = filteredMem
-          .map(function (m) {
-            const titleText = m.title || m.summary || m.content || '';
-            const contentText =
-              m.title && m.content && m.content !== m.title
-                ? m.content
-                : !m.title && m.summary && m.content
-                  ? m.content
-                  : '';
-            return (
-              '<div class="list-row">' +
-              '<div class="row-main">' +
-              '<span class="row-title">' + escapeHtml(titleText) + '</span>' +
-              (contentText ? '<span class="event-detail">' + escapeHtml(contentText) + '</span>' : '') +
-              '<div class="row-sub">' +
-              (m.project ? '<span>项目: ' + escapeHtml(m.project) + '</span>' : '') +
-              (m.kind || m.category ? '<span class="status-badge">' + escapeHtml(m.kind || m.category) + '</span>' : '') +
-              '<span>' + escapeHtml(formatDateTime(m.updated_at || m.created_at || m.ts)) + '</span>' +
-              '</div>' +
-              '</div>' +
-              '</div>'
-            );
-          })
-          .join('');
+    safeRender('工作记忆列表', 'work-memories-list', function () {
+      // Populate kind filter
+      const memories = state.memoryData.workMemories || [];
+      if (kindSelect) {
+        const prev = state.memoryKind;
+        const kinds = Array.from(
+          new Set(memories.map(function (m) { return m.kind || m.category; }).filter(Boolean))
+        );
+        kindSelect.innerHTML =
+          '<option value="all">全部类别</option>' +
+          kinds.map(function (k) { return '<option value="' + escapeHtml(k) + '">' + escapeHtml(k) + '</option>'; }).join('');
+        kindSelect.value = kinds.includes(prev) ? prev : 'all';
       }
-    }
 
-    const handoffs = state.memoryData.handoffs || [];
-    const hCount = document.getElementById('handoffs-count');
-    if (hCount) hCount.textContent = String(handoffs.length);
-    if (handoffsList) {
-      if (handoffs.length === 0) {
-        handoffsList.innerHTML = '<div class="empty-state"><p>暂无跨会话交接记录</p></div>';
-      } else {
-        handoffsList.innerHTML = handoffs
-          .map(function (h) {
-            return (
-              '<div class="list-row">' +
-              '<div class="row-main">' +
-              '<span class="row-title">' + escapeHtml((h.project ? '[' + h.project + '] ' : '') + (h.goal || '交接快照')) + '</span>' +
-              (h.next_step ? '<span class="event-detail">下一步: ' + escapeHtml(h.next_step) + '</span>' : '') +
-              '<div class="row-sub">' +
-              '<span>' + escapeHtml(formatDateTime(h.created_at || h.ts)) + '</span>' +
-              (h.brain ? '<span>主脑: ' + escapeHtml(h.brain) + '</span>' : '') +
-              '</div>' +
-              '</div>' +
-              '</div>'
-            );
-          })
-          .join('');
+      const mQuery = state.memorySearch.trim().toLowerCase();
+      const filteredMem = memories.filter(function (m) {
+        const k = m.kind || m.category || '';
+        if (state.memoryKind !== 'all' && k !== state.memoryKind) return false;
+        if (mQuery) {
+          const txt = ((m.project || '') + ' ' + k + ' ' + (m.content || m.summary || m.title || '')).toLowerCase();
+          if (!txt.includes(mQuery)) return false;
+        }
+        return true;
+      });
+
+      const mCount = document.getElementById('memories-count');
+      if (mCount) mCount.textContent = String(filteredMem.length);
+      if (memoriesList) {
+        if (filteredMem.length === 0) {
+          memoriesList.innerHTML = '<div class="empty-state"><p>暂无匹配的工作记忆</p></div>';
+        } else {
+          memoriesList.innerHTML = filteredMem
+            .map(function (m) {
+              const titleText = m.title || m.summary || m.content || '';
+              const contentText =
+                m.title && m.content && m.content !== m.title
+                  ? m.content
+                  : !m.title && m.summary && m.content
+                    ? m.content
+                    : '';
+              return (
+                '<div class="list-row">' +
+                '<div class="row-main">' +
+                '<span class="row-title">' + escapeHtml(titleText) + '</span>' +
+                (contentText ? '<span class="event-detail">' + escapeHtml(contentText) + '</span>' : '') +
+                '<div class="row-sub">' +
+                (m.project ? '<span>项目: ' + escapeHtml(m.project) + '</span>' : '') +
+                (m.kind || m.category ? '<span class="status-badge">' + escapeHtml(m.kind || m.category) + '</span>' : '') +
+                '<span>' + escapeHtml(formatDateTime(m.updated_at || m.created_at || m.ts)) + '</span>' +
+                '</div>' +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('');
+        }
       }
-    }
+    });
+
+    safeRender('交接时间线列表', 'handoffs-list', function () {
+      const handoffs = state.memoryData.handoffs || [];
+      const hCount = document.getElementById('handoffs-count');
+      if (hCount) hCount.textContent = String(handoffs.length);
+      if (handoffsList) {
+        if (handoffs.length === 0) {
+          handoffsList.innerHTML = '<div class="empty-state"><p>暂无跨会话交接记录</p></div>';
+        } else {
+          handoffsList.innerHTML = handoffs
+            .map(function (h) {
+              return (
+                '<div class="list-row">' +
+                '<div class="row-main">' +
+                '<span class="row-title">' + escapeHtml((h.project ? '[' + h.project + '] ' : '') + (h.goal || '交接快照')) + '</span>' +
+                (h.next_step ? '<span class="event-detail">下一步: ' + escapeHtml(h.next_step) + '</span>' : '') +
+                '<div class="row-sub">' +
+                '<span>' + escapeHtml(formatDateTime(h.created_at || h.ts)) + '</span>' +
+                (h.brain ? '<span>主脑: ' + escapeHtml(h.brain) + '</span>' : '') +
+                '</div>' +
+                '</div>' +
+                '</div>'
+              );
+            })
+            .join('');
+        }
+      }
+    });
   }
 
   function populateCreateHandSelect() {
@@ -3403,6 +3511,12 @@
     loadSnapshot(false);
     connectSSE();
   }
+
+  window.CockpitUI = {
+    showToast: showToast,
+    safeRender: safeRender,
+    refreshSnapshot: refreshSnapshot
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
