@@ -227,6 +227,8 @@ class CommandCenterIntegrationTest(unittest.TestCase):
     """End-to-end tests against a clean-room temp company + memory DB + live HTTP server."""
 
     def setUp(self) -> None:
+        self._saved_ag_addr = os.environ.pop("ANTIGRAVITY_LS_ADDRESS", None)
+        self._saved_ag_csrf = os.environ.pop("ANTIGRAVITY_CSRF_TOKEN", None)
         self.tmp_dir = tempfile.TemporaryDirectory(prefix="cockpit_test_")
         self.root = Path(self.tmp_dir.name)
         self.company_dir = self.root / "company"
@@ -256,6 +258,10 @@ class CommandCenterIntegrationTest(unittest.TestCase):
         self.ctx.shutdown()
         self.server_thread.join(timeout=2.0)
         self.tmp_dir.cleanup()
+        if self._saved_ag_addr is not None:
+            os.environ["ANTIGRAVITY_LS_ADDRESS"] = self._saved_ag_addr
+        if self._saved_ag_csrf is not None:
+            os.environ["ANTIGRAVITY_CSRF_TOKEN"] = self._saved_ag_csrf
 
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None

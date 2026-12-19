@@ -36,7 +36,7 @@
           type="button"
           class="brain-indicator"
           id="primary-brain-pill"
-          title="点击前往三池热切换"
+          title="点击前往算力与渠道调度"
         >
           <span class="brain-indicator-icon" id="brain-pill-icon" aria-hidden="true"></span>
           <span class="brain-indicator-text">主脑: 读取中…</span>
@@ -84,7 +84,7 @@
     <nav class="mobile-tabs" aria-label="主视图切换">
       <button type="button" class="mobile-tab is-active" data-view="overview"><span class="tab-label-full">总览</span><span class="tab-label-short">总览</span></button>
       <button type="button" class="mobile-tab" data-view="tasks"><span class="tab-label-full">任务工作流</span><span class="tab-label-short">工作流</span></button>
-      <button type="button" class="mobile-tab" data-view="fleet"><span class="tab-label-full">三池与会话</span><span class="tab-label-short">三池</span></button>
+      <button type="button" class="mobile-tab" data-view="fleet"><span class="tab-label-full">算力与渠道调度</span><span class="tab-label-short">调度</span></button>
       <button type="button" class="mobile-tab" data-view="memory"><span class="tab-label-full">灵魂记忆</span><span class="tab-label-short">记忆</span></button>
     </nav>
 
@@ -105,7 +105,7 @@
           </button>
           <button type="button" class="nav-item" data-view="fleet">
             <span class="nav-icon" data-icon="cpu" aria-hidden="true"></span>
-            <span class="nav-label">主脑与执行手</span>
+            <span class="nav-label">算力与渠道调度</span>
           </button>
           <button type="button" class="nav-item" data-view="memory">
             <span class="nav-icon" data-icon="compass" aria-hidden="true"></span>
@@ -114,14 +114,14 @@
         </nav>
 
         <div class="rail-footer" id="rail-fleet-summary">
-          <div class="rail-footer-title">三池运行状态</div>
+          <div class="rail-footer-title">核心资源状态</div>
           <div class="rail-health-list" id="rail-health-list">
             <div class="rail-health-row">
-              <span>主脑池</span>
+              <span>决策主脑</span>
               <span class="tabular" id="rail-brains-count">--</span>
             </div>
             <div class="rail-health-row">
-              <span>执行手</span>
+              <span>执行工具</span>
               <span class="tabular" id="rail-hands-count">--</span>
             </div>
             <div class="rail-health-row">
@@ -129,7 +129,7 @@
               <span class="tabular" id="rail-channels-count">--</span>
             </div>
           </div>
-          <button type="button" class="btn btn-quiet btn-full" id="btn-rail-fleet">管理三池热切换</button>
+          <button type="button" class="btn btn-quiet btn-full" id="btn-rail-fleet">管理算力与渠道</button>
         </div>
       </aside>
 
@@ -142,6 +142,33 @@
           <div class="view-header">
             <h1 class="view-title" id="heading-overview">总览与待拍板</h1>
           </div>
+
+          <!-- Visualization Overview Grid -->
+          <section class="section-block viz-grid viz-grid-3" id="overview-viz-section" aria-label="总览态势可视化">
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">任务阶段占比</h2>
+                <span class="viz-card-sub" id="viz-overview-donut-sub">全局流转概览</span>
+              </div>
+              <div class="viz-card-body" id="viz-overview-donut"></div>
+            </article>
+
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">活跃任务进度与预判</h2>
+                <span class="viz-card-sub" id="viz-overview-progress-sub">权重 · 目的 · 阻塞因素</span>
+              </div>
+              <div class="viz-card-body" id="viz-overview-progress"></div>
+            </article>
+
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">执行手负载分布</h2>
+                <span class="viz-card-sub" id="viz-overview-hands-sub">按当前任务指派统计</span>
+              </div>
+              <div class="viz-card-body" id="viz-overview-hands"></div>
+            </article>
+          </section>
 
           <!-- Priority 1: What Needs Me -->
           <section class="section-block" aria-labelledby="heading-proactive">
@@ -205,6 +232,8 @@
             </div>
           </div>
 
+          <div id="tasks-pipeline-viz" class="viz-card tasks-pipeline-viz"></div>
+
           <div class="filter-toolbar">
             <div class="filter-pills" id="task-status-filters" role="group" aria-label="按任务阶段筛选">
               <button type="button" class="filter-pill is-active" data-status="all">全部</button>
@@ -238,7 +267,7 @@
         <!-- VIEW 3: Fleet & Hot-Swap Pools -->
         <section class="view-panel" id="view-fleet" aria-labelledby="heading-fleet" hidden>
           <div class="view-header">
-            <h1 class="view-title" id="heading-fleet">主脑与执行手（三池热切换）</h1>
+            <h1 class="view-title" id="heading-fleet">算力与渠道调度</h1>
             <div class="view-header-actions">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-fleet-refresh">
                 <span class="btn-icon" data-icon="refresh" aria-hidden="true"></span>
@@ -249,10 +278,28 @@
 
           <div id="fleet-feedback" class="inline-alert" role="status" hidden></div>
 
+          <section class="section-block viz-grid viz-grid-2" id="fleet-viz-section" aria-label="核心资源启用与负载图表">
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">核心资源启用率</h2>
+                <span class="viz-card-sub" id="viz-fleet-pools-sub">决策主脑 · 执行工具 · 通知渠道</span>
+              </div>
+              <div class="viz-card-body" id="viz-fleet-pools"></div>
+            </article>
+
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">各执行手实时任务占比</h2>
+                <span class="viz-card-sub" id="viz-fleet-load-sub">仅统计活跃任务（隐藏0任务/备用）</span>
+              </div>
+              <div class="viz-card-body" id="viz-fleet-load"></div>
+            </article>
+          </section>
+
           <!-- Brains Pool (Linear-style Hairline Grouped Rows) -->
           <section class="section-block" aria-labelledby="heading-brains">
             <div class="section-head">
-              <h2 class="section-title" id="heading-brains">主脑池（Brains）</h2>
+              <h2 class="section-title" id="heading-brains">决策主脑</h2>
               <div class="mode-control">
                 <label for="brain-mode-select" class="mode-label">协作模式</label>
                 <select id="brain-mode-select" class="select-input">
@@ -286,14 +333,14 @@
             <div class="overview-split">
               <div class="panel-box">
                 <div class="panel-box-head">
-                  <h2 class="panel-box-title" id="heading-hands-channels">执行手池（Hands）</h2>
+                  <h2 class="panel-box-title" id="heading-hands-channels">执行工具</h2>
                 </div>
                 <div id="hands-list" class="fleet-list"></div>
               </div>
 
               <div class="panel-box">
                 <div class="panel-box-head">
-                  <h2 class="panel-box-title">渠道池（Channels）</h2>
+                  <h2 class="panel-box-title">通知与接入渠道</h2>
                 </div>
                 <div id="channels-list" class="fleet-list"></div>
               </div>
@@ -328,6 +375,24 @@
           </div>
 
           <div id="memory-feedback" class="inline-alert" role="status" hidden></div>
+
+          <section class="section-block viz-grid viz-grid-2" id="memory-viz-section" aria-label="记忆与交接分布图表">
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">记忆类别分布</h2>
+                <span class="viz-card-sub" id="viz-memory-kinds-sub">工作记忆结构</span>
+              </div>
+              <div class="viz-card-body" id="viz-memory-kinds"></div>
+            </article>
+
+            <article class="viz-card">
+              <div class="viz-card-head">
+                <h2 class="viz-card-title">项目覆盖与交接分布</h2>
+                <span class="viz-card-sub" id="viz-memory-projects-sub">记忆与交接聚合</span>
+              </div>
+              <div class="viz-card-body" id="viz-memory-projects"></div>
+            </article>
+          </section>
 
           <!-- Soul Boot Card -->
           <section class="section-block" aria-labelledby="heading-soul">
@@ -429,7 +494,7 @@
 
         <div class="dock-footer">
           <div class="quick-chips" role="group" aria-label="助理快捷指令">
-            <button type="button" class="chip-btn" data-prompt="请汇报当前全局进度、活跃任务和三池状态。">汇报全局进度</button>
+            <button type="button" class="chip-btn" data-prompt="请汇报当前全局进度、活跃任务和算力渠道状态。">汇报全局进度</button>
             <button type="button" class="chip-btn" data-prompt="请执行巡检并帮我找出当前需要我拍板的事项。">巡检并发现待拍板项</button>
             <button type="button" class="chip-btn" data-prompt="列出当前所有阻塞或待验收任务，并给出解除建议。">查看阻塞任务</button>
             <button type="button" class="chip-btn" data-prompt="请帮我整理并保存一份当前阶段的跨会话交接摘要。">保存当前交接</button>
@@ -623,7 +688,7 @@
 
       <div class="spawn-option-box">
         <label class="checkbox-label">
-          <input type="checkbox" id="create-auto-spawn" name="auto_spawn" checked>
+          <input type="checkbox" id="create-auto-spawn" name="auto_spawn">
           <span>创建后自动新建独立 Antigravity 对话执行</span>
         </label>
         <label class="field-inline">
@@ -648,6 +713,7 @@
   <div class="toast-stack" id="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="/static/icons.js"></script>
+  <script src="/static/charts.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

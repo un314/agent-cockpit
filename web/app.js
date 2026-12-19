@@ -2,6 +2,7 @@
 
 (function () {
   const I = window.CockpitIcons;
+  const C = window.CockpitCharts;
 
   const WORKFLOW_STAGES = [
     { key: 'queued', label: '建档' },
@@ -262,8 +263,15 @@
       hand: raw.hand || raw.assigned_hand || raw.owner || 'scripts',
       checklist: normalizeChecklist(raw.checklist),
       notes: raw.note || raw.notes || raw.description || lastHistoryNote || '',
+      purpose: raw.purpose || '',
+      summary: raw.summary || '',
+      history: Array.isArray(raw.history) ? raw.history : [],
+      rework_rounds: Number(raw.rework_rounds || 0),
+      source: raw.source || '',
+      owner: raw.owner || '',
       conversation_id: raw.conversation_id || raw.conv_id || '',
       fallback_queue: raw.fallback_queue || raw.queue_path || '',
+      created_at: raw.created_at || '',
       updated_at: raw.updated_at || raw.ts || raw.created_at || ''
     };
   }
@@ -867,7 +875,179 @@
     if (cEl) cEl.textContent = countText(state.pools.channels);
   }
 
+  const STAGE_COLORS = {
+    queued: 'var(--stage-queued)',
+    pending_approval: 'var(--stage-approval)',
+    in_progress: 'var(--stage-running)',
+    review: 'var(--stage-review)',
+    blocked: 'var(--stage-blocked)',
+    delivered: 'var(--stage-delivered)',
+    archived: 'var(--stage-archived)'
+  };
+
+  function getTaskInsightsSafe(task) {
+    if (C && typeof C.computeTaskInsights === 'function') {
+      return C.computeTaskInsights(task, state.tasks, state.pools);
+    }
+    return {
+      purpose: task.notes || '按标准工作流推进',
+      importance: { level: 'normal', label: '常规', shortLabel: '常', risk: task.risk || 'L1', score: 1, badgeClass: 'is-normal' },
+      weightPct: 0,
+      progressPct: task.status === 'delivered' ? 100 : 40,
+      factors: task.status === 'blocked' ? [{ code: 'blocked', label: '状态阻塞', severity: 'error' }] : [],
+      etaText: STATUS_LABELS[task.status] || '推进中'
+    };
+  }
+
+  function renderInsightFactorsHtml(factors, maxItems) {
+    const list = Array.isArray(factors) ? factors : [];
+    if (list.length === 0) {
+      return '<span class="factor-chip is-clear">无阻塞</span>';
+    }
+    return list
+      .slice(0, maxItems || 2)
+      .map(function (f) {
+        return '<span class="factor-chip is-' + escapeHtml(f.severity || 'warning') + '">' + escapeHtml(f.label) + '</span>';
+      })
+      .join('');
+  }
+
+  function buildStageCounts(tasks) {
+    const counts = {
+      queued: 0,
+      pending_approval: 0,
+      in_progress: 0,
+      review: 0,
+      blocked: 0,
+      delivered: 0
+    };
+    (tasks || []).forEach(function (t) {
+      if (Object.prototype.hasOwnProperty.call(counts, t.status)) {
+        counts[t.status] += 1;
+      }
+    });
+    return counts;
+  }
+
+  function buildHandLoadBars(tasks, pools, opts) {
+    const activeOnly = Boolean(opts && opts.activeOnly);
+    const includeUnusedHands = Boolean(opts && opts.includeUnusedHands);
+    const poolHands = Array.isArray(pools && pools.hands) ? pools.hands : [];
+    const handMap = {};
+
+    poolHands.forEach(function (h) {
+      if (!h || !h.id) return;
+      handMap[h.id] = {
+        id: h.id,
+        label: h.label || h.id,
+        enabled: h.enabled !== false,
+        count: 0,
+        blocked: 0
+      };
+    });
+
+    const filtered = (tasks || []).filter(function (t) {
+      if (t.status === 'archived') return false;
+      if (activeOnly && t.status === 'delivered') return false;
+      return true;
+    });
+
+    filtered.forEach(function (t) {
+      const hid = t.hand || 'scripts';
+      if (!handMap[hid]) {
+        handMap[hid] = { id: hid, label: hid, enabled: true, count: 0, blocked: 0 };
+      }
+      handMap[hid].count += 1;
+      if (t.status === 'blocked') handMap[hid].blocked += 1;
+    });
+
+    const total = filtered.length;
+    const rows = Object.keys(handMap)
+      .map(function (k) { return handMap[k]; })
+      .filter(function (item) { return includeUnusedHands ? (item.count > 0 || item.enabled) : item.count > 0; })
+      .sort(function (a, b) {
+        if (b.count !== a.count) return b.count - a.count;
+        return Number(b.enabled) - Number(a.enabled);
+      });
+
+    return rows.map(function (item) {
+      const pct = total > 0 ? Math.round((item.count / total) * 100) : 0;
+      let color = 'var(--accent-primary)';
+      let badge = '';
+      if (!item.enabled && item.count > 0) {
+        color = 'var(--stage-blocked)';
+        badge = '已停用告警';
+      } else if (!item.enabled) {
+        color = 'var(--text-muted)';
+        badge = '已停用';
+      } else if (item.blocked > 0) {
+        color = 'var(--stage-queued)';
+        badge = '含阻塞 ' + item.blocked;
+      }
+      return {
+        label: item.label,
+        value: item.count,
+        max: Math.max(total, 1),
+        pct: pct,
+        displayValue: item.count + ' 项 · ' + pct + '%',
+        color: color,
+        badge: badge
+      };
+    });
+  }
+
+  function renderOverviewCharts() {
+    const donutEl = document.getElementById('viz-overview-donut');
+    const progressEl = document.getElementById('viz-overview-progress');
+    const handsEl = document.getElementById('viz-overview-hands');
+    if (!C) return;
+
+    if (state.snapshotStatus === 'loading') {
+      const skel = '<div class="skeleton-line" style="width:72%"></div><div class="skeleton-line" style="width:52%;margin-top:8px;"></div>';
+      if (donutEl) donutEl.innerHTML = skel;
+      if (progressEl) progressEl.innerHTML = skel;
+      if (handsEl) handsEl.innerHTML = skel;
+      return;
+    }
+
+    const nonArchived = state.tasks.filter(function (t) { return t.status !== 'archived'; });
+    const stageCounts = buildStageCounts(nonArchived);
+    const donutItems = KANBAN_COLUMNS.map(function (st) {
+      return {
+        key: st,
+        label: STATUS_LABELS[st] || st,
+        value: stageCounts[st] || 0,
+        color: STAGE_COLORS[st] || 'var(--accent-primary)'
+      };
+    });
+
+    if (donutEl) {
+      donutEl.innerHTML = C.renderDonutChart(donutItems, {
+        centerValue: nonArchived.length,
+        centerLabel: '总任务',
+        size: 118
+      });
+    }
+
+    if (progressEl) {
+      progressEl.innerHTML = C.renderTaskProgressTable(state.tasks, state.pools);
+    }
+
+    if (handsEl) {
+      const handBars = buildHandLoadBars(state.tasks, state.pools, { activeOnly: true, includeUnusedHands: false });
+      const fallbackBars = handBars.length > 0
+        ? handBars
+        : buildHandLoadBars(state.tasks, state.pools, { activeOnly: false, includeUnusedHands: false });
+      handsEl.innerHTML = C.renderHorizontalBars(fallbackBars, {
+        emptyText: '暂无已指派任务的执行手',
+        maxItems: 6
+      });
+    }
+  }
+
   function renderOverviewView() {
+    renderOverviewCharts();
+
     const proactiveEl = document.getElementById('proactive-list');
     const countEl = document.getElementById('proactive-open-count');
     const openCards = state.proactiveCards.filter(function (c) {
@@ -938,19 +1118,37 @@
         ovTasksEl.innerHTML = attentionTasks
           .slice(0, 12)
           .map(function (t) {
+            const ins = getTaskInsightsSafe(t);
+            const barColor = t.status === 'blocked'
+              ? 'var(--stage-blocked)'
+              : t.status === 'review'
+                ? 'var(--stage-review)'
+                : t.status === 'pending_approval'
+                  ? 'var(--stage-approval)'
+                  : 'var(--stage-running)';
             return (
               '<button type="button" class="list-row list-row-btn" data-open-task="' + escapeHtml(t.id) + '">' +
               '<div class="row-main">' +
+              '<div class="row-title-line">' +
               '<span class="row-title">' + escapeHtml(t.title) + '</span>' +
+              '<span class="importance-chip ' + escapeHtml(ins.importance.badgeClass) + '">' + escapeHtml(ins.importance.shortLabel) + '·' + escapeHtml(ins.importance.risk) + '</span>' +
+              '<span class="weight-chip tabular">占 ' + ins.weightPct + '%</span>' +
+              '</div>' +
+              '<div class="task-card-purpose">' + escapeHtml(ins.purpose) + '</div>' +
+              '<div class="task-card-progress">' +
+              '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + Math.max(ins.progressPct, 4) + '%;background:' + barColor + ';"></div></div>' +
+              '<span class="task-progress-pct tabular">' + ins.progressPct + '%</span>' +
+              '<span class="task-card-eta">' + escapeHtml(ins.etaText) + '</span>' +
+              '</div>' +
               '<div class="row-sub">' +
               '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
               '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
               renderWorkflowStepper(t, { compact: true }) +
+              renderInsightFactorsHtml(ins.factors, 2) +
               '</div>' +
               '</div>' +
               '<div class="row-right">' +
               '<div class="btn-group">' +
-              '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
               '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
               '</div>' +
               '</div>' +
@@ -996,17 +1194,35 @@
       .join('');
   }
 
+  function setTaskStatusFilter(status) {
+    state.taskFilter = status || 'all';
+    document.querySelectorAll('#task-status-filters .filter-pill').forEach(function (p) {
+      p.classList.toggle('is-active', p.getAttribute('data-status') === state.taskFilter);
+    });
+    renderTasksView();
+  }
+
   function renderTasksView() {
+    const pipelineEl = document.getElementById('tasks-pipeline-viz');
     const container = document.getElementById('tasks-container');
     const countBadge = document.getElementById('tasks-count');
     if (!container) return;
+
+    if (pipelineEl && C && typeof C.renderPipelineBar === 'function') {
+      const nonArchivedTasks = state.tasks.filter(function (t) { return t.status !== 'archived'; });
+      const stageCounts = buildStageCounts(nonArchivedTasks);
+      pipelineEl.innerHTML = C.renderPipelineBar({
+        counts: stageCounts,
+        activeFilter: state.taskFilter
+      });
+    }
 
     const query = state.taskSearch.trim().toLowerCase();
     const filtered = state.tasks.filter(function (t) {
       if (!state.showArchived && t.status === 'archived') return false;
       if (state.taskFilter !== 'all' && t.status !== state.taskFilter) return false;
       if (query) {
-        const hay = (t.id + ' ' + t.title + ' ' + t.hand + ' ' + t.notes).toLowerCase();
+        const hay = (t.id + ' ' + t.title + ' ' + t.hand + ' ' + t.notes + ' ' + t.purpose).toLowerCase();
         if (!hay.includes(query)) return false;
       }
       return true;
@@ -1030,21 +1246,33 @@
           .map(function (t) {
             const doneCount = t.checklist.filter(function (c) { return c.done; }).length;
             const checkMeta = t.checklist.length > 0 ? '清单 ' + doneCount + '/' + t.checklist.length : '';
+            const ins = getTaskInsightsSafe(t);
+            const barColor = STAGE_COLORS[t.status] || 'var(--stage-running)';
             return (
               '<button type="button" class="list-row list-row-btn' + (t.status === 'archived' ? ' is-archived' : '') + '" data-open-task="' + escapeHtml(t.id) + '">' +
               '<div class="row-main">' +
+              '<div class="row-title-line">' +
               '<span class="row-title">' + escapeHtml(t.title) + '</span>' +
+              '<span class="importance-chip ' + escapeHtml(ins.importance.badgeClass) + '">' + escapeHtml(ins.importance.shortLabel) + '·' + escapeHtml(ins.importance.risk) + '</span>' +
+              (ins.weightPct > 0 ? '<span class="weight-chip tabular">占 ' + ins.weightPct + '%</span>' : '') +
+              '</div>' +
+              '<div class="task-card-purpose">' + escapeHtml(ins.purpose) + '</div>' +
+              '<div class="task-card-progress">' +
+              '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + Math.max(ins.progressPct, 4) + '%;background:' + barColor + ';"></div></div>' +
+              '<span class="task-progress-pct tabular">' + ins.progressPct + '%</span>' +
+              '<span class="task-card-eta">' + escapeHtml(ins.etaText) + '</span>' +
+              '</div>' +
               '<div class="row-sub">' +
               '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
               '<span>执行手: ' + escapeHtml(t.hand) + '</span>' +
               (checkMeta ? '<span class="tabular">' + escapeHtml(checkMeta) + '</span>' : '') +
               (t.conversation_id ? '<span class="mono-id">对话: ' + escapeHtml(t.conversation_id.slice(0, 8)) + '</span>' : '') +
               renderWorkflowStepper(t, { compact: true }) +
+              renderInsightFactorsHtml(ins.factors, 2) +
               '</div>' +
               '</div>' +
               '<div class="row-right">' +
               '<div class="btn-group">' +
-              '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
               '<span class="status-badge ' + statusBadgeClass(t.status) + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + '</span>' +
               '</div>' +
               '</div>' +
@@ -1067,8 +1295,9 @@
       cols
         .map(function (colStatus) {
           const items = filtered.filter(function (t) { return t.status === colStatus; });
+          const isEmptyCol = items.length === 0;
           return (
-            '<div class="kanban-col">' +
+            '<div class="kanban-col' + (isEmptyCol ? ' is-empty' : '') + '" data-col-status="' + escapeHtml(colStatus) + '">' +
             '<div class="kanban-col-head">' +
             '<span class="kanban-col-title">' +
             '<span class="stage-dot is-' + escapeHtml(colStatus) + '" aria-hidden="true"></span>' +
@@ -1077,24 +1306,37 @@
             '<span class="count-pill tabular">' + items.length + '</span>' +
             '</div>' +
             '<div class="kanban-cards">' +
-            (items.length === 0
-              ? '<div class="muted-copy" style="padding:8px 4px;font-size:12px;">暂无任务</div>'
+            (isEmptyCol
+              ? '<div class="kanban-empty">暂无任务</div>'
               : items
                   .map(function (t) {
                     const doneCount = t.checklist.filter(function (c) { return c.done; }).length;
+                    const ins = getTaskInsightsSafe(t);
+                    const barColor = STAGE_COLORS[t.status] || 'var(--stage-running)';
                     return (
-                      '<button type="button" class="task-card' + (t.status === 'archived' ? ' is-archived' : '') + '" data-open-task="' + escapeHtml(t.id) + '">' +
+                      '<button type="button" class="task-card' + (t.status === 'archived' ? ' is-archived' : '') + (t.status === 'blocked' ? ' is-blocked' : '') + '" data-open-task="' + escapeHtml(t.id) + '">' +
                       '<div class="task-card-top">' +
                       '<span class="mono-id">' + escapeHtml(t.id) + '</span>' +
-                      '<span class="status-badge ' + riskBadgeClass(t.risk) + '">' + escapeHtml(t.risk) + '</span>' +
+                      '<div class="task-card-badges">' +
+                      '<span class="importance-chip ' + escapeHtml(ins.importance.badgeClass) + '">' + escapeHtml(ins.importance.shortLabel) + '·' + escapeHtml(ins.importance.risk) + '</span>' +
+                      (ins.weightPct > 0 ? '<span class="weight-chip tabular">占' + ins.weightPct + '%</span>' : '') +
+                      '</div>' +
                       '</div>' +
                       '<div class="task-card-title">' + escapeHtml(t.title) + '</div>' +
-                      renderWorkflowStepper(t, { compact: true }) +
-                      '<div class="task-card-foot">' +
-                      '<span>' + escapeHtml(t.hand) + '</span>' +
+                      '<div class="task-card-purpose" title="' + escapeHtml(ins.purpose) + '">' + escapeHtml(ins.purpose) + '</div>' +
+                      '<div class="task-card-progress">' +
+                      '<div class="task-progress-track"><div class="task-progress-fill" style="width:' + Math.max(ins.progressPct, 4) + '%;background:' + barColor + ';"></div></div>' +
+                      '<span class="task-progress-pct tabular">' + ins.progressPct + '%</span>' +
+                      '</div>' +
+                      '<div class="task-card-meta-row">' +
+                      '<span class="task-card-eta">' + escapeHtml(ins.etaText) + '</span>' +
                       (t.checklist.length > 0
-                        ? '<span class="tabular">' + doneCount + '/' + t.checklist.length + '</span>'
+                        ? '<span class="tabular task-card-check">清单 ' + doneCount + '/' + t.checklist.length + '</span>'
                         : '') +
+                      '</div>' +
+                      '<div class="task-card-foot">' +
+                      '<span class="task-card-hand">' + escapeHtml(t.hand) + '</span>' +
+                      '<div class="task-card-factors">' + renderInsightFactorsHtml(ins.factors, 2) + '</div>' +
                       '</div>' +
                       '</button>'
                     );
@@ -1108,7 +1350,50 @@
       '</div>';
   }
 
+  function renderFleetCharts() {
+    const poolsEl = document.getElementById('viz-fleet-pools');
+    const loadEl = document.getElementById('viz-fleet-load');
+    if (!C) return;
+
+    const brains = state.pools.brains || [];
+    const hands = state.pools.hands || [];
+    const channels = state.pools.channels || [];
+
+    const bEnabled = brains.filter(function (x) { return x.enabled; }).length;
+    const hEnabled = hands.filter(function (x) { return x.enabled; }).length;
+    const cEnabled = channels.filter(function (x) { return x.enabled; }).length;
+    const totalAll = brains.length + hands.length + channels.length;
+    const enabledAll = bEnabled + hEnabled + cEnabled;
+    const disabledAll = Math.max(0, totalAll - enabledAll);
+
+    if (poolsEl) {
+      poolsEl.innerHTML = C.renderDonutChart(
+        [
+          { label: '主脑启用', value: bEnabled, color: 'var(--stage-running)' },
+          { label: '执行手启用', value: hEnabled, color: 'var(--stage-delivered)' },
+          { label: '渠道启用', value: cEnabled, color: 'var(--stage-approval)' },
+          { label: '已停用/待命', value: disabledAll, color: 'var(--stage-archived)' }
+        ],
+        {
+          centerValue: enabledAll + '/' + totalAll,
+          centerLabel: '已启用',
+          size: 118
+        }
+      );
+    }
+
+    if (loadEl) {
+      const bars = buildHandLoadBars(state.tasks, state.pools, { activeOnly: true, includeUnusedHands: false });
+      loadEl.innerHTML = C.renderHorizontalBars(bars, {
+        emptyText: '当前无进行中任务（未启用或 0 任务备用手已自动隐藏）',
+        maxItems: 7
+      });
+    }
+  }
+
   function renderFleetView() {
+    renderFleetCharts();
+
     const modeSelect = document.getElementById('brain-mode-select');
     if (modeSelect && state.pools.brainMode) {
       modeSelect.value = state.pools.brainMode;
@@ -1204,7 +1489,10 @@
       list.innerHTML = '<div class="fleet-row"><div class="skeleton-line" style="width:60%"></div></div>';
       return;
     }
-    const items = state.conversationsData.items || [];
+    const items = (state.conversationsData.items || []).filter(function (c) {
+      const title = String((c && (c.title || c.summary)) || '').trim();
+      return !/^TASK-/i.test(title);
+    });
     if (items.length === 0) {
       list.innerHTML =
         '<div class="empty-state"><p>' +
@@ -1240,7 +1528,94 @@
       .join('');
   }
 
+  function renderMemoryCharts() {
+    const kindsEl = document.getElementById('viz-memory-kinds');
+    const projectsEl = document.getElementById('viz-memory-projects');
+    if (!C) return;
+
+    const memories = state.memoryData.workMemories || [];
+    const handoffs = state.memoryData.handoffs || [];
+
+    if (state.memoryStatus === 'loading') {
+      const skel = '<div class="skeleton-line" style="width:70%"></div>';
+      if (kindsEl) kindsEl.innerHTML = skel;
+      if (projectsEl) projectsEl.innerHTML = skel;
+      return;
+    }
+
+    const palette = [
+      'var(--stage-approval)',
+      'var(--stage-running)',
+      'var(--stage-review)',
+      'var(--stage-queued)',
+      'var(--stage-delivered)',
+      'var(--accent-primary)'
+    ];
+
+    if (kindsEl) {
+      const kindMap = {};
+      memories.forEach(function (m) {
+        const k = (m && (m.kind || m.category)) || '未分类';
+        kindMap[k] = (kindMap[k] || 0) + 1;
+      });
+      const kindItems = Object.keys(kindMap)
+        .sort(function (a, b) { return kindMap[b] - kindMap[a]; })
+        .slice(0, 6)
+        .map(function (k, idx) {
+          return {
+            label: k,
+            value: kindMap[k],
+            color: palette[idx % palette.length]
+          };
+        });
+      kindsEl.innerHTML = C.renderDonutChart(kindItems, {
+        centerValue: memories.length,
+        centerLabel: '记忆条数',
+        size: 118
+      });
+    }
+
+    if (projectsEl) {
+      const projMap = {};
+      memories.forEach(function (m) {
+        const p = (m && m.project) || 'global';
+        if (!projMap[p]) projMap[p] = { mem: 0, handoff: 0 };
+        projMap[p].mem += 1;
+      });
+      handoffs.forEach(function (h) {
+        const p = (h && h.project) || 'global';
+        if (!projMap[p]) projMap[p] = { mem: 0, handoff: 0 };
+        projMap[p].handoff += 1;
+      });
+
+      const projKeys = Object.keys(projMap).sort(function (a, b) {
+        return (projMap[b].mem + projMap[b].handoff) - (projMap[a].mem + projMap[a].handoff);
+      });
+      const totalRecords = memories.length + handoffs.length;
+      const projBars = projKeys.map(function (p, idx) {
+        const info = projMap[p];
+        const sum = info.mem + info.handoff;
+        const pct = totalRecords > 0 ? Math.round((sum / totalRecords) * 100) : 0;
+        return {
+          label: p,
+          value: sum,
+          max: Math.max(totalRecords, 1),
+          pct: pct,
+          displayValue: '记忆 ' + info.mem + ' · 交接 ' + info.handoff,
+          color: palette[idx % palette.length]
+        };
+      });
+
+      projectsEl.innerHTML = C.renderHorizontalBars(projBars, {
+        emptyText: '暂无项目记忆与交接记录',
+        maxItems: 6
+      });
+    }
+  }
+
   function renderMemoryView() {
+    renderMemoryCharts();
+
     const dbBadge = document.getElementById('memory-db-badge');
     const soulCard = document.getElementById('soul-card');
     const memoriesList = document.getElementById('work-memories-list');
@@ -2177,11 +2552,7 @@
     document.getElementById('task-status-filters').addEventListener('click', function (e) {
       const btn = e.target.closest('[data-status]');
       if (!btn) return;
-      state.taskFilter = btn.getAttribute('data-status');
-      document.querySelectorAll('#task-status-filters .filter-pill').forEach(function (p) {
-        p.classList.toggle('is-active', p === btn);
-      });
-      renderTasksView();
+      setTaskStatusFilter(btn.getAttribute('data-status'));
     });
 
     document.getElementById('toggle-show-archived').addEventListener('change', function (e) {
@@ -2221,6 +2592,14 @@
       const openTaskBtn = e.target.closest('[data-open-task]');
       if (openTaskBtn) {
         openTaskDrawer(openTaskBtn.getAttribute('data-open-task'));
+        return;
+      }
+
+      const pipelineBtn = e.target.closest('[data-pipeline-status]');
+      if (pipelineBtn) {
+        const nextStatus = pipelineBtn.getAttribute('data-pipeline-status');
+        const target = nextStatus && nextStatus !== 'all' && state.taskFilter === nextStatus ? 'all' : nextStatus;
+        setTaskStatusFilter(target);
         return;
       }
 
