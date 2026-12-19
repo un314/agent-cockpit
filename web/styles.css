@@ -619,6 +619,13 @@ a {
   margin-bottom: 18px;
 }
 
+.view-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .view-title {
   margin: 0;
   font-size: 18px;
@@ -3133,4 +3140,196 @@ a {
   background: transparent;
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
+}
+
+/* ============================================================
+   Universal Pluggable Catalog Modal & Subtle Member Removal
+   ============================================================ */
+
+.modal-wide {
+  width: min(760px, calc(100vw - 24px));
+  max-height: min(84dvb, 760px);
+}
+
+.modal-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modal-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.modal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.modal-tab {
+  position: relative;
+  min-height: 34px;
+  padding: 6px 12px 8px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.modal-tab:hover {
+  color: var(--text-primary);
+}
+
+.modal-tab.is-active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.catalog-modal-body {
+  min-height: 320px;
+}
+
+.catalog-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.catalog-search {
+  min-width: 190px;
+  flex: 1 1 200px;
+  max-width: 260px;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 10px;
+}
+
+.catalog-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  min-width: 0;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.catalog-card:hover {
+  border-color: var(--border-control);
+}
+
+.catalog-card.is-installed {
+  background: var(--bg-subtle);
+}
+
+.catalog-card-top {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.catalog-card-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.catalog-card-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.catalog-card-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.catalog-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.catalog-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.catalog-card.is-installed .catalog-tag {
+  background: var(--bg-surface);
+}
+
+.catalog-card-role {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.catalog-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.btn-remove-member {
+  color: var(--text-muted);
+}
+
+.btn-remove-member:hover:not(:disabled) {
+  color: var(--status-error);
+  background: var(--status-error-bg);
+}
+
+@media (max-width: 719px) {
+  .catalog-search {
+    max-width: none;
+    flex: 1 1 100%;
+  }
 }

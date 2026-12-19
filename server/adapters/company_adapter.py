@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from server.catalog import build_catalog_view, get_catalog_preset, validate_member_id, validate_pool_name
 from server.config import CommandCenterConfig, redact_secrets, redact_value
 from server.db import CommandCenterDB
 
@@ -219,6 +220,99 @@ class CompanyAdapter:
             [*self._hand_switch_common_args(), "set-mode", clean_mode, "--json"],
             timeout=15,
         )
+        return redact_value(data) if isinstance(data, dict) else {"result": data}
+
+    def get_pool_catalog(self) -> dict[str, Any]:
+        """Return universal catalog presets annotated with current installation/enabled flags."""
+        return redact_value(build_catalog_view(self.get_pools()))
+
+    def add_pool_member(
+        self,
+        pool: str,
+        member_id: str,
+        label: str = "",
+        ecosystem: str = "",
+        role: str = "",
+        enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Add a mainstream preset or custom member to brains/hands/channels."""
+        clean_pool = validate_pool_name(pool)
+        clean_id = validate_member_id(member_id)
+        preset = get_catalog_preset(clean_pool, clean_id)
+        clean_label = (label or (str(preset.get("label") or "") if preset else "")).strip()
+        if not clean_label:
+            raise ValueError("label is required")
+        clean_ecosystem = (ecosystem or (str(preset.get("ecosystem") or "") if preset else "")).strip()
+        clean_role = (role or (str(preset.get("role") or "") if preset else "")).strip()
+        target_enabled = bool(enabled)
+
+        if clean_id == "claude_auto" and target_enabled:
+            raise PermissionError("claude_auto is locked OFF by default; cannot enable via add.")
+
+        if self._is_pools_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            res = self.db.add_standalone_pool(
+                clean_pool,
+                clean_id,
+                clean_label,
+                ecosystem=clean_ecosystem,
+                role=clean_role,
+                enabled=target_enabled,
+            )
+            return redact_value(res)
+
+        args = [
+            *self._hand_switch_common_args(),
+            "add",
+            "--pool",
+            clean_pool,
+            "--id",
+            clean_id,
+            "--label",
+            clean_label,
+        ]
+        if clean_ecosystem:
+            args.extend(["--ecosystem", clean_ecosystem])
+        if clean_role:
+            args.extend(["--role", clean_role])
+        if target_enabled:
+            args.append("--enabled")
+        args.append("--json")
+
+        try:
+            data = self._run_json_script("hand_switch.py", args, timeout=15)
+        except CompanyAdapterError as exc:
+            msg = str(exc)
+            if "already exists" in msg.lower() or "must not be empty" in msg.lower():
+                raise ValueError(msg) from exc
+            raise
+        return redact_value(data) if isinstance(data, dict) else {"result": data}
+
+    def remove_pool_member(self, pool: str, member_id: str) -> dict[str, Any]:
+        """Remove a member from brains/hands/channels with last-active-brain protection."""
+        clean_pool = validate_pool_name(pool)
+        clean_id = validate_member_id(member_id)
+
+        if self._is_pools_standalone():
+            if self.db is None:
+                raise CompanyAdapterError("Standalone DB not configured", returncode=2)
+            res = self.db.remove_standalone_pool(clean_pool, clean_id)
+            return redact_value(res)
+
+        try:
+            data = self._run_json_script(
+                "hand_switch.py",
+                [*self._hand_switch_common_args(), "remove", "--pool", clean_pool, "--id", clean_id, "--json"],
+                timeout=15,
+            )
+        except CompanyAdapterError as exc:
+            msg = str(exc)
+            if "not found" in msg.lower():
+                raise KeyError(msg) from exc
+            if "至少保留" in msg or "must not be empty" in msg.lower():
+                raise ValueError(msg) from exc
+            raise
         return redact_value(data) if isinstance(data, dict) else {"result": data}
 
     # ------------------------------------------------------------------

@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from server.catalog import validate_member_id, validate_pool_name
+
 VALID_RISKS = ("L1", "L2", "L3")
 VALID_STATUSES = (
     "queued",
@@ -1115,6 +1117,109 @@ class CommandCenterDB:
             "brain_mode": clean_mode,
             "effective_brain_mode": payload["effective_brain_mode"],
             "active_brains": payload["active_brains"],
+        }
+
+    def add_standalone_pool(
+        self,
+        pool: str,
+        member_id: str,
+        label: str,
+        ecosystem: str = "",
+        role: str = "",
+        enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Add a pluggable member to brains/hands/channels in standalone mode."""
+        clean_pool = validate_pool_name(pool)
+        clean_id = validate_member_id(member_id)
+        clean_label = (label or "").strip()
+        if not clean_label:
+            raise ValueError("label is required")
+        clean_ecosystem = (ecosystem or "").strip()
+        clean_role = (role or "").strip()
+        target_enabled = bool(enabled)
+
+        with self._write_lock:
+            conn = self._connect()
+            pools_map = self._ensure_standalone_pools_seeded(conn)
+            pool_dict = pools_map.setdefault(clean_pool, {})
+            if clean_id in pool_dict:
+                raise ValueError(f"'{clean_id}' already exists in pool '{clean_pool}'")
+
+            entry: dict[str, Any] = {
+                "enabled": target_enabled,
+                "label": clean_label,
+                "role": clean_role,
+            }
+            if clean_ecosystem:
+                entry["ecosystem"] = clean_ecosystem
+                if clean_pool == "brains":
+                    entry["provider"] = clean_ecosystem
+            if clean_pool == "brains":
+                entry["primary"] = False
+            if clean_pool == "channels":
+                entry["direction"] = clean_ecosystem or "bidirectional"
+
+            pool_dict[clean_id] = entry
+            if clean_pool == "brains" and target_enabled:
+                enabled_now = [bid for bid, m in pool_dict.items() if isinstance(m, dict) and m.get("enabled")]
+                if enabled_now and not any(pool_dict[b].get("primary") for b in enabled_now):
+                    pool_dict[enabled_now[0]]["primary"] = True
+
+            self._save_standalone_pool_key(conn, clean_pool, pool_dict)
+            conn.commit()
+            payload = self._build_standalone_pools_payload(pools_map)
+
+        return {
+            "action": "add",
+            "mode": "standalone",
+            "pool": clean_pool,
+            "id": clean_id,
+            "enabled": target_enabled,
+            "effective_brain_mode": payload["effective_brain_mode"],
+            "active_brains": payload["active_brains"],
+            "primary_brain": payload["primary_brain"],
+        }
+
+    def remove_standalone_pool(self, pool: str, member_id: str) -> dict[str, Any]:
+        """Remove a member from brains/hands/channels in standalone mode."""
+        clean_pool = validate_pool_name(pool)
+        clean_id = validate_member_id(member_id)
+
+        with self._write_lock:
+            conn = self._connect()
+            pools_map = self._ensure_standalone_pools_seeded(conn)
+            pool_dict = pools_map.get(clean_pool)
+            if not isinstance(pool_dict, dict) or clean_id not in pool_dict:
+                raise KeyError(f"'{clean_id}' not found in pool '{clean_pool}'")
+
+            entry = pool_dict[clean_id]
+            if clean_pool == "brains" and isinstance(entry, dict) and entry.get("enabled"):
+                active_brains = [bid for bid, m in pool_dict.items() if isinstance(m, dict) and m.get("enabled")]
+                if len(active_brains) <= 1:
+                    raise ValueError("至少保留 1 个开启的主大脑，请先启用其他主脑后再移除当前活跃主脑")
+
+            if isinstance(entry, dict) and entry.get("locked"):
+                raise PermissionError(f"member '{clean_id}' is locked and cannot be removed.")
+
+            was_primary = bool(isinstance(entry, dict) and entry.get("primary"))
+            del pool_dict[clean_id]
+            if clean_pool == "brains" and was_primary:
+                enabled_now = [bid for bid, m in pool_dict.items() if isinstance(m, dict) and m.get("enabled")]
+                if enabled_now and not any(pool_dict[b].get("primary") for b in enabled_now):
+                    pool_dict[enabled_now[0]]["primary"] = True
+
+            self._save_standalone_pool_key(conn, clean_pool, pool_dict)
+            conn.commit()
+            payload = self._build_standalone_pools_payload(pools_map)
+
+        return {
+            "action": "remove",
+            "mode": "standalone",
+            "pool": clean_pool,
+            "id": clean_id,
+            "effective_brain_mode": payload["effective_brain_mode"],
+            "active_brains": payload["active_brains"],
+            "primary_brain": payload["primary_brain"],
         }
 
     # ------------------------------------------------------------------

@@ -996,6 +996,167 @@ class CommandCenterIntegrationTest(unittest.TestCase):
         self.assertGreaterEqual(len(persisted_user_msgs), 2)
         self.assertEqual(persisted_user_msgs[-1]["attachments"][0]["filename"], att["filename"])
 
+    def test_11_universal_pool_catalog_add_remove(self) -> None:
+        # 1. GET /api/pools/catalog contains mainstream presets without polluting snapshot pools
+        code, cat = self._req("GET", "/api/pools/catalog")
+        self.assertEqual(code, 200)
+        self.assertTrue(cat["ok"])
+        hand_ids = {item["id"]: item for item in cat["hands"]}
+        channel_ids = {item["id"]: item for item in cat["channels"]}
+        brain_ids = {item["id"]: item for item in cat["brains"]}
+        for hid in ("qwen_code", "claude_code", "openai_codex_cli", "grok_code", "trae", "workbuddy"):
+            self.assertIn(hid, hand_ids)
+        self.assertIn("discord", channel_ids)
+        for bid in ("google_gemini", "qwen_brain", "custom_openai_brain"):
+            self.assertIn(bid, brain_ids)
+
+        self.assertTrue(hand_ids["trae"]["installed"])
+        self.assertTrue(hand_ids["workbuddy"]["installed"])
+        self.assertFalse(hand_ids["qwen_code"]["installed"])
+        self.assertFalse(channel_ids["discord"]["installed"])
+
+        code, snap0 = self._req("GET", "/api/snapshot")
+        self.assertEqual(code, 200)
+        self.assertNotIn("qwen_code", snap0["pools"]["hands"])
+        self.assertNotIn("discord", snap0["pools"]["channels"])
+
+        # 2. POST /api/pools/add installs qwen_code and custom tool
+        code, add_qwen = self._req(
+            "POST",
+            "/api/pools/add",
+            {
+                "pool": "hands",
+                "id": "qwen_code",
+                "label": "阿里 Qwen Code",
+                "ecosystem": "Qwen Code CLI",
+                "role": "终端编码执行工具",
+                "enabled": True,
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(add_qwen["ok"])
+        self.assertIn("qwen_code", add_qwen["pools"]["hands"])
+        self.assertTrue(add_qwen["pools"]["hands"]["qwen_code"]["enabled"])
+        qwen_cat = next(x for x in add_qwen["catalog"]["hands"] if x["id"] == "qwen_code")
+        self.assertTrue(qwen_cat["installed"])
+        self.assertTrue(qwen_cat["enabled"])
+
+        code, add_custom = self._req(
+            "POST",
+            "/api/pools/add",
+            {
+                "pool": "hands",
+                "id": "my_custom_cli",
+                "label": "自定义编码手",
+                "ecosystem": "Custom CLI",
+                "role": "本地自定义命令行工具",
+                "enabled": False,
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("my_custom_cli", add_custom["pools"]["hands"])
+        self.assertFalse(add_custom["pools"]["hands"]["my_custom_cli"]["enabled"])
+
+        # Invalid IDs and invalid pool rejected with 400
+        code, bad_add = self._req(
+            "POST",
+            "/api/pools/add",
+            {"pool": "hands", "id": "Bad ID!", "label": "非法"},
+        )
+        self.assertEqual(code, 400)
+        code, bad_pool = self._req(
+            "POST",
+            "/api/pools/add",
+            {"pool": "unknown_pool", "id": "valid_id", "label": "非法维度"},
+        )
+        self.assertEqual(code, 400)
+
+        # 3. POST /api/pools/remove removes members and rejects invalid IDs & sole active brain
+        code, bad_rm = self._req(
+            "POST",
+            "/api/pools/remove",
+            {"pool": "hands", "id": "Invalid!ID"},
+        )
+        self.assertEqual(code, 400)
+
+        code, rm_sole = self._req(
+            "POST",
+            "/api/pools/remove",
+            {"pool": "brains", "id": "google_gemini"},
+        )
+        self.assertEqual(code, 400)
+
+        code, rm_qwen = self._req(
+            "POST",
+            "/api/pools/remove",
+            {"pool": "hands", "id": "qwen_code"},
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn("qwen_code", rm_qwen["pools"]["hands"])
+        qwen_cat_after = next(x for x in rm_qwen["catalog"]["hands"] if x["id"] == "qwen_code")
+        self.assertFalse(qwen_cat_after["installed"])
+
+        code, rm_custom = self._req(
+            "POST",
+            "/api/pools/remove",
+            {"pool": "hands", "id": "my_custom_cli"},
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn("my_custom_cli", rm_custom["pools"]["hands"])
+
+        events = self.ctx.db.list_events(limit=20)
+        pool_events = [e for e in events if e["type"] == "pool_updated"]
+        self.assertGreaterEqual(len(pool_events), 4)
+
+        # 4. Standalone DB & HTTP parity checks
+        standalone_cfg = CommandCenterConfig.load(
+            company_home=self.root / "missing-company-os-cat",
+            memory_db=self.root / "missing-memory-cat.db",
+            data_db=self.root / "standalone_catalog.db",
+            host="127.0.0.1",
+            port=0,
+        )
+        s_ctx = CommandCenterContext(standalone_cfg, watch_interval=0)
+        s_srv = CommandCenterHTTPServer(("127.0.0.1", 0), s_ctx)
+        s_url = f"http://127.0.0.1:{s_srv.server_address[1]}"
+        s_thread = threading.Thread(target=s_srv.serve_forever, daemon=True)
+        s_thread.start()
+        try:
+            code, s_cat = self._req_url(s_url, "GET", "/api/pools/catalog")
+            self.assertEqual(code, 200)
+            self.assertFalse(next(x for x in s_cat["hands"] if x["id"] == "qwen_code")["installed"])
+
+            code, s_add = self._req_url(
+                s_url,
+                "POST",
+                "/api/pools/add",
+                {"pool": "hands", "id": "qwen_code", "enabled": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(s_add["pools"]["hands"]["qwen_code"]["enabled"])
+
+            code, s_sole = self._req_url(
+                s_url,
+                "POST",
+                "/api/pools/remove",
+                {"pool": "brains", "id": "google_gemini"},
+            )
+            self.assertEqual(code, 400)
+
+            code, s_rm = self._req_url(
+                s_url,
+                "POST",
+                "/api/pools/remove",
+                {"pool": "hands", "id": "qwen_code"},
+            )
+            self.assertEqual(code, 200)
+            self.assertNotIn("qwen_code", s_rm["pools"]["hands"])
+        finally:
+            s_srv.shutdown()
+            s_srv.server_close()
+            s_ctx.shutdown()
+            s_thread.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,7 +77,13 @@
     ],
     pendingAttachments: [],
     chatBusy: false,
-    assistantDrawerOpen: false
+    assistantDrawerOpen: false,
+    catalogStatus: 'idle', // idle | loading | ready | error
+    catalogError: '',
+    catalogData: { brains: [], hands: [], channels: [], summary: {} },
+    catalogTab: 'presets', // presets | custom
+    catalogPoolFilter: 'all', // all | brains | hands | channels
+    catalogSearch: ''
   };
 
   function getAssistantName() {
@@ -1400,6 +1406,7 @@
     }
 
     const brainsGrid = document.getElementById('brains-grid');
+    const activeBrainsCount = state.pools.brains.filter(function (x) { return x.enabled; }).length;
     if (brainsGrid) {
       if (state.pools.brains.length === 0) {
         brainsGrid.innerHTML = '<div class="empty-state"><p>暂无主脑配置数据</p></div>';
@@ -1407,18 +1414,24 @@
         brainsGrid.innerHTML = state.pools.brains
           .map(function (b) {
             const id = escapeHtml(b.id);
+            const labelSafe = escapeHtml(b.label);
+            const descText = b.description || b.role || '';
             const isPrimary = Boolean(b.primary);
+            const isSoleActive = Boolean(b.enabled && activeBrainsCount <= 1);
+            const removeTitle = isSoleActive
+              ? '至少保留 1 个开启的主脑，请先启用其他主脑后再移除'
+              : '从当前调度列表中移除';
             return (
               '<div class="fleet-row">' +
               '<div class="fleet-row-left">' +
               '<span class="fleet-dot' + (b.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
               '<div class="fleet-meta">' +
               '<div class="fleet-title-line">' +
-              '<span class="fleet-name">' + escapeHtml(b.label) + '</span>' +
+              '<span class="fleet-name">' + labelSafe + '</span>' +
               '<span class="mono-id">' + id + '</span>' +
               (isPrimary ? '<span class="status-badge is-info">当前主脑</span>' : '') +
               '</div>' +
-              (b.description ? '<p class="fleet-desc">' + escapeHtml(b.description) + '</p>' : '') +
+              (descText ? '<p class="fleet-desc">' + escapeHtml(descText) + '</p>' : '') +
               '</div>' +
               '</div>' +
               '<div class="fleet-row-right">' +
@@ -1427,6 +1440,11 @@
                 : '') +
               '<button type="button" class="btn ' + (b.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="brains" data-pool-id="' + id + '" data-enabled="' + (b.enabled ? '1' : '0') + '">' +
               (b.enabled ? '停用' : '启用') +
+              '</button>' +
+              '<button type="button" class="btn btn-quiet btn-xs btn-remove-member" data-pool-remove="brains" data-pool-id="' + id + '" data-pool-label="' + labelSafe + '"' +
+              (isSoleActive ? ' disabled' : '') +
+              ' title="' + escapeHtml(removeTitle) + '">' +
+              '移除' +
               '</button>' +
               '</div>' +
               '</div>'
@@ -1446,23 +1464,32 @@
       el.innerHTML = items
         .map(function (item) {
           const id = escapeHtml(item.id);
+          const labelSafe = escapeHtml(item.label);
+          const descText = item.description || item.role || '';
           const isClaudeAuto = item.id === 'claude_auto';
+          const isLocked = Boolean(item.locked);
+          const removeTitle = isLocked ? '该成员受保护锁定，无法移除' : '从当前调度列表中移除';
           return (
             '<div class="fleet-row">' +
             '<div class="fleet-row-left">' +
             '<span class="fleet-dot' + (item.enabled ? ' is-active' : '') + '" aria-hidden="true"></span>' +
             '<div class="fleet-meta">' +
             '<div class="fleet-title-line">' +
-            '<span class="fleet-name">' + escapeHtml(item.label) + '</span>' +
+            '<span class="fleet-name">' + labelSafe + '</span>' +
             '<span class="mono-id">' + id + '</span>' +
             (isClaudeAuto ? '<span class="status-badge is-warning">默认关闭保护</span>' : '') +
             '</div>' +
-            (item.description ? '<p class="fleet-desc">' + escapeHtml(item.description) + '</p>' : '') +
+            (descText ? '<p class="fleet-desc">' + escapeHtml(descText) + '</p>' : '') +
             '</div>' +
             '</div>' +
             '<div class="fleet-row-right">' +
-            '<button type="button" class="btn ' + (item.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="' + poolName + '" data-pool-id="' + id + '" data-enabled="' + (item.enabled ? '1' : '0') + '">' +
+            '<button type="button" class="btn ' + (item.enabled ? 'btn-ghost' : 'btn-secondary') + ' btn-xs" data-pool-toggle="' + escapeHtml(poolName) + '" data-pool-id="' + id + '" data-enabled="' + (item.enabled ? '1' : '0') + '">' +
             (item.enabled ? '停用' : '启用') +
+            '</button>' +
+            '<button type="button" class="btn btn-quiet btn-xs btn-remove-member" data-pool-remove="' + escapeHtml(poolName) + '" data-pool-id="' + id + '" data-pool-label="' + labelSafe + '"' +
+            (isLocked ? ' disabled' : '') +
+            ' title="' + escapeHtml(removeTitle) + '">' +
+            '移除' +
             '</button>' +
             '</div>' +
             '</div>'
@@ -1949,6 +1976,334 @@
     syncBackdrop();
   }
 
+  const CATALOG_POOL_LABELS = {
+    brains: '决策主脑',
+    hands: '执行工具',
+    channels: '通知与接入渠道'
+  };
+
+  const CATALOG_ADAPTER_LABELS = {
+    cli: 'CLI',
+    api: 'API',
+    mcp: 'MCP',
+    webhook: 'Webhook',
+    exchange: '交换区'
+  };
+
+  function setCatalogTab(tabName) {
+    const tab = tabName === 'custom' ? 'custom' : 'presets';
+    state.catalogTab = tab;
+
+    const tabPresets = document.getElementById('tab-catalog-presets');
+    const tabCustom = document.getElementById('tab-catalog-custom');
+    const panelPresets = document.getElementById('catalog-panel-presets');
+    const panelCustom = document.getElementById('custom-pool-form');
+
+    if (tabPresets) {
+      tabPresets.classList.toggle('is-active', tab === 'presets');
+      tabPresets.setAttribute('aria-selected', tab === 'presets' ? 'true' : 'false');
+    }
+    if (tabCustom) {
+      tabCustom.classList.toggle('is-active', tab === 'custom');
+      tabCustom.setAttribute('aria-selected', tab === 'custom' ? 'true' : 'false');
+    }
+    if (panelPresets) panelPresets.hidden = tab !== 'presets';
+    if (panelCustom) panelCustom.hidden = tab !== 'custom';
+
+    const errBox = document.getElementById('catalog-modal-error');
+    if (errBox) errBox.hidden = true;
+  }
+
+  function setCatalogPoolFilter(pool) {
+    state.catalogPoolFilter = ['all', 'brains', 'hands', 'channels'].includes(pool) ? pool : 'all';
+    document.querySelectorAll('#catalog-pool-filters .filter-pill').forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-catalog-pool') === state.catalogPoolFilter);
+    });
+    renderPoolCatalog();
+  }
+
+  function openPoolCatalogModal() {
+    const modal = document.getElementById('pool-catalog-modal');
+    if (!modal) return;
+    const errBox = document.getElementById('catalog-modal-error');
+    if (errBox) errBox.hidden = true;
+    setCatalogTab('presets');
+    document.getElementById('ui-backdrop').hidden = false;
+    modal.hidden = false;
+    loadPoolCatalog();
+  }
+
+  function closePoolCatalogModal() {
+    const modal = document.getElementById('pool-catalog-modal');
+    if (modal) modal.hidden = true;
+    syncBackdrop();
+  }
+
+  async function loadPoolCatalog() {
+    state.catalogStatus = 'loading';
+    state.catalogError = '';
+    renderPoolCatalog();
+    try {
+      const data = await apiFetch('/api/pools/catalog', { method: 'GET' });
+      state.catalogStatus = 'ready';
+      state.catalogData = {
+        brains: Array.isArray(data.brains) ? data.brains : [],
+        hands: Array.isArray(data.hands) ? data.hands : [],
+        channels: Array.isArray(data.channels) ? data.channels : [],
+        summary: data.summary || {}
+      };
+    } catch (err) {
+      state.catalogStatus = 'error';
+      state.catalogError = err.message || '加载平台目录失败';
+    }
+    renderPoolCatalog();
+  }
+
+  function renderPoolCatalog() {
+    const listEl = document.getElementById('catalog-presets-list');
+    if (!listEl) return;
+
+    if (state.catalogStatus === 'loading') {
+      listEl.innerHTML =
+        '<div class="catalog-card"><div class="skeleton-line" style="width:60%"></div><div class="skeleton-line" style="width:90%"></div></div>' +
+        '<div class="catalog-card"><div class="skeleton-line" style="width:55%"></div><div class="skeleton-line" style="width:85%"></div></div>';
+      return;
+    }
+
+    if (state.catalogStatus === 'error') {
+      listEl.innerHTML =
+        '<div class="inline-alert is-error" style="grid-column:1 / -1;margin:0;">' +
+        '<span>' + escapeHtml(state.catalogError) + '</span>' +
+        '<button type="button" class="btn btn-secondary btn-xs" id="btn-retry-catalog">重试</button>' +
+        '</div>';
+      const retry = document.getElementById('btn-retry-catalog');
+      if (retry) retry.addEventListener('click', loadPoolCatalog);
+      return;
+    }
+
+    const poolOrder = state.catalogPoolFilter === 'all'
+      ? ['brains', 'hands', 'channels']
+      : [state.catalogPoolFilter];
+    const query = state.catalogSearch.trim().toLowerCase();
+
+    const items = [];
+    poolOrder.forEach(function (poolKey) {
+      const group = Array.isArray(state.catalogData[poolKey]) ? state.catalogData[poolKey] : [];
+      group.forEach(function (item) {
+        if (!item) return;
+        if (query) {
+          const hay = [
+            item.id,
+            item.label,
+            item.vendor,
+            item.ecosystem,
+            item.adapter_type,
+            item.role,
+            Array.isArray(item.tags) ? item.tags.join(' ') : ''
+          ].join(' ').toLowerCase();
+          if (!hay.includes(query)) return;
+        }
+        items.push(Object.assign({}, item, { pool: item.pool || poolKey }));
+      });
+    });
+
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="empty-state" style="grid-column:1 / -1;"><p>暂无匹配的平台预设，可切换至“自定义接入”标签手动添加。</p></div>';
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map(function (item) {
+        const poolKey = item.pool || 'hands';
+        const poolLabel = CATALOG_POOL_LABELS[poolKey] || poolKey;
+        const adapterLabel = CATALOG_ADAPTER_LABELS[item.adapter_type] || item.adapter_type || '';
+        const tags = Array.isArray(item.tags) ? item.tags : [];
+        const idSafe = escapeHtml(item.id);
+        const poolSafe = escapeHtml(poolKey);
+        const isInstalled = Boolean(item.installed);
+
+        return (
+          '<article class="catalog-card' + (isInstalled ? ' is-installed' : '') + '">' +
+          '<div class="catalog-card-top">' +
+          '<div class="catalog-card-title-row">' +
+          '<div class="catalog-card-title-wrap">' +
+          '<span class="catalog-card-name">' + escapeHtml(item.label || item.id) + '</span>' +
+          '<span class="mono-id">' + idSafe + '</span>' +
+          '</div>' +
+          '<span class="status-badge">' + escapeHtml(poolLabel) + '</span>' +
+          '</div>' +
+          '<div class="catalog-card-tags">' +
+          (item.vendor ? '<span class="catalog-tag">' + escapeHtml(item.vendor) + '</span>' : '') +
+          (adapterLabel ? '<span class="catalog-tag">' + escapeHtml(adapterLabel) + '</span>' : '') +
+          (item.ecosystem && item.ecosystem !== item.vendor
+            ? '<span class="catalog-tag">' + escapeHtml(item.ecosystem) + '</span>'
+            : '') +
+          tags.slice(0, 3).map(function (tg) {
+            return '<span class="catalog-tag">' + escapeHtml(tg) + '</span>';
+          }).join('') +
+          '</div>' +
+          (item.role ? '<p class="catalog-card-role">' + escapeHtml(item.role) + '</p>' : '') +
+          '</div>' +
+          '<div class="catalog-card-foot">' +
+          (isInstalled
+            ? '<span class="status-badge is-success">已接入</span>' +
+              '<span class="status-badge">' + (item.enabled ? '已启用' : '待命') + '</span>'
+            : '<button type="button" class="btn btn-secondary btn-xs" data-catalog-install="' + poolSafe + '" data-catalog-id="' + idSafe + '" data-catalog-enabled="0">接入（默认待命）</button>' +
+              '<button type="button" class="btn btn-primary btn-xs" data-catalog-install="' + poolSafe + '" data-catalog-id="' + idSafe + '" data-catalog-enabled="1">接入并启用</button>') +
+          '</div>' +
+          '</article>'
+        );
+      })
+      .join('');
+  }
+
+  async function handleInstallCatalogPreset(pool, memberId, enabled, btn) {
+    const errBox = document.getElementById('catalog-modal-error');
+    if (errBox) errBox.hidden = true;
+    const group = Array.isArray(state.catalogData[pool]) ? state.catalogData[pool] : [];
+    const preset = group.find(function (x) { return x && x.id === memberId; }) || {};
+
+    setButtonBusy(btn, true, '接入中…');
+    try {
+      const res = await apiFetch('/api/pools/add', {
+        method: 'POST',
+        body: JSON.stringify({
+          pool: pool,
+          id: memberId,
+          label: preset.label || memberId,
+          ecosystem: preset.ecosystem || '',
+          role: preset.role || '',
+          enabled: enabled
+        })
+      });
+      if (res.catalog) {
+        state.catalogData = {
+          brains: Array.isArray(res.catalog.brains) ? res.catalog.brains : [],
+          hands: Array.isArray(res.catalog.hands) ? res.catalog.hands : [],
+          channels: Array.isArray(res.catalog.channels) ? res.catalog.channels : [],
+          summary: res.catalog.summary || {}
+        };
+      } else {
+        await loadPoolCatalog();
+      }
+      renderPoolCatalog();
+      await loadSnapshot(true);
+      showToast('已接入 ' + (preset.label || memberId) + (enabled ? ' 并启用' : '（默认待命）'), 'success');
+    } catch (err) {
+      if (errBox) {
+        errBox.hidden = false;
+        errBox.textContent = '接入失败：' + err.message;
+      }
+      showToast('接入失败：' + err.message, 'error');
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  }
+
+  async function handleCustomPoolSubmit(e) {
+    e.preventDefault();
+    const errBox = document.getElementById('catalog-modal-error');
+    const submitBtn = document.getElementById('btn-submit-custom-pool');
+    if (errBox) errBox.hidden = true;
+
+    const pool = document.getElementById('custom-pool-select').value;
+    const memberId = document.getElementById('custom-pool-id').value.trim();
+    const label = document.getElementById('custom-pool-label').value.trim();
+    const ecosystem = document.getElementById('custom-pool-ecosystem').value.trim();
+    const role = document.getElementById('custom-pool-role').value.trim();
+    const enabled = document.getElementById('custom-pool-enabled').checked;
+
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(memberId)) {
+      if (errBox) {
+        errBox.hidden = false;
+        errBox.textContent = '唯一标识需以小写字母或数字开头，仅允许小写字母、数字、下划线或短横线（最长 48 位）';
+      }
+      return;
+    }
+    if (!label) {
+      if (errBox) {
+        errBox.hidden = false;
+        errBox.textContent = '请填写显示名称';
+      }
+      return;
+    }
+
+    setButtonBusy(submitBtn, true, '接入中…');
+    try {
+      const res = await apiFetch('/api/pools/add', {
+        method: 'POST',
+        body: JSON.stringify({
+          pool: pool,
+          id: memberId,
+          label: label,
+          ecosystem: ecosystem,
+          role: role,
+          enabled: enabled
+        })
+      });
+      document.getElementById('custom-pool-form').reset();
+      document.getElementById('custom-pool-select').value = pool;
+      document.getElementById('custom-pool-enabled').checked = true;
+      if (res.catalog) {
+        state.catalogData = {
+          brains: Array.isArray(res.catalog.brains) ? res.catalog.brains : [],
+          hands: Array.isArray(res.catalog.hands) ? res.catalog.hands : [],
+          channels: Array.isArray(res.catalog.channels) ? res.catalog.channels : [],
+          summary: res.catalog.summary || {}
+        };
+      }
+      closePoolCatalogModal();
+      await loadSnapshot(true);
+      showToast('已接入自定义成员：' + label, 'success');
+    } catch (err) {
+      if (errBox) {
+        errBox.hidden = false;
+        errBox.textContent = '自定义接入失败：' + err.message;
+      }
+      showToast('自定义接入失败：' + err.message, 'error');
+    } finally {
+      setButtonBusy(submitBtn, false);
+    }
+  }
+
+  async function handleRemovePoolMember(pool, id, label, btn) {
+    if (!btn || btn.disabled) return;
+    const displayName = label || id;
+    const confirmed = window.confirm(
+      '确认从当前调度列表移除「' + displayName + '」(' + id + ')？\n移除后不会再显示在看板中，随时可通过「+ 接入平台 / 自定义」重新接入。'
+    );
+    if (!confirmed) return;
+
+    const feedback = document.getElementById('fleet-feedback');
+    if (feedback) feedback.hidden = true;
+    setButtonBusy(btn, true, '移除中…');
+    try {
+      const res = await apiFetch('/api/pools/remove', {
+        method: 'POST',
+        body: JSON.stringify({ pool: pool, id: id })
+      });
+      if (res.catalog) {
+        state.catalogData = {
+          brains: Array.isArray(res.catalog.brains) ? res.catalog.brains : [],
+          hands: Array.isArray(res.catalog.hands) ? res.catalog.hands : [],
+          channels: Array.isArray(res.catalog.channels) ? res.catalog.channels : [],
+          summary: res.catalog.summary || {}
+        };
+      }
+      await loadSnapshot(true);
+      showToast('已移除 ' + displayName, 'success');
+    } catch (err) {
+      if (feedback) {
+        feedback.hidden = false;
+        feedback.className = 'inline-alert is-error';
+        feedback.textContent = err.message;
+      }
+      showToast('移除失败：' + err.message, 'error');
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  }
+
   function toggleAssistantDrawer(force) {
     const dock = document.getElementById('assistant-dock');
     const toggleBtn = document.getElementById('btn-assistant-drawer');
@@ -1960,8 +2315,11 @@
   }
 
   function syncBackdrop() {
-    const modalOpen = !document.getElementById('create-task-modal').hidden;
-    const drawerOpen = !document.getElementById('task-drawer').hidden;
+    const createModal = document.getElementById('create-task-modal');
+    const catalogModal = document.getElementById('pool-catalog-modal');
+    const taskDrawer = document.getElementById('task-drawer');
+    const modalOpen = (createModal && !createModal.hidden) || (catalogModal && !catalogModal.hidden);
+    const drawerOpen = taskDrawer && !taskDrawer.hidden;
     const assistantCompactOpen = state.assistantDrawerOpen && window.innerWidth <= 1219;
     document.getElementById('ui-backdrop').hidden = !(modalOpen || drawerOpen || assistantCompactOpen);
   }
@@ -2520,18 +2878,29 @@
     });
 
     document.getElementById('ui-backdrop').addEventListener('click', function () {
-      if (!document.getElementById('create-task-modal').hidden) closeCreateModal();
-      if (!document.getElementById('task-drawer').hidden) closeTaskDrawer();
+      const createModal = document.getElementById('create-task-modal');
+      const catalogModal = document.getElementById('pool-catalog-modal');
+      const taskDrawer = document.getElementById('task-drawer');
+      if (createModal && !createModal.hidden) closeCreateModal();
+      if (catalogModal && !catalogModal.hidden) closePoolCatalogModal();
+      if (taskDrawer && !taskDrawer.hidden) closeTaskDrawer();
       if (state.assistantDrawerOpen) toggleAssistantDrawer(false);
     });
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
-        if (!document.getElementById('create-task-modal').hidden) {
+        const createModal = document.getElementById('create-task-modal');
+        const catalogModal = document.getElementById('pool-catalog-modal');
+        const taskDrawer = document.getElementById('task-drawer');
+        if (catalogModal && !catalogModal.hidden) {
+          closePoolCatalogModal();
+          return;
+        }
+        if (createModal && !createModal.hidden) {
           closeCreateModal();
           return;
         }
-        if (!document.getElementById('task-drawer').hidden) {
+        if (taskDrawer && !taskDrawer.hidden) {
           closeTaskDrawer();
           return;
         }
@@ -2633,10 +3002,51 @@
       const primaryBtn = e.target.closest('[data-set-primary]');
       if (primaryBtn) {
         handleSetPrimaryBrain(primaryBtn.getAttribute('data-set-primary'), primaryBtn);
+        return;
+      }
+
+      const removeBtn = e.target.closest('[data-pool-remove]');
+      if (removeBtn) {
+        handleRemovePoolMember(
+          removeBtn.getAttribute('data-pool-remove'),
+          removeBtn.getAttribute('data-pool-id'),
+          removeBtn.getAttribute('data-pool-label'),
+          removeBtn
+        );
       }
     });
 
     // Fleet controls
+    document.getElementById('btn-open-catalog').addEventListener('click', openPoolCatalogModal);
+    document.getElementById('btn-close-catalog-modal').addEventListener('click', closePoolCatalogModal);
+    document.getElementById('btn-cancel-custom-pool').addEventListener('click', closePoolCatalogModal);
+    document.getElementById('tab-catalog-presets').addEventListener('click', function () {
+      setCatalogTab('presets');
+    });
+    document.getElementById('tab-catalog-custom').addEventListener('click', function () {
+      setCatalogTab('custom');
+    });
+    document.getElementById('catalog-pool-filters').addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-catalog-pool]');
+      if (!btn) return;
+      setCatalogPoolFilter(btn.getAttribute('data-catalog-pool'));
+    });
+    document.getElementById('catalog-search-input').addEventListener('input', function (e) {
+      state.catalogSearch = e.target.value;
+      renderPoolCatalog();
+    });
+    document.getElementById('catalog-presets-list').addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-catalog-install]');
+      if (!btn) return;
+      handleInstallCatalogPreset(
+        btn.getAttribute('data-catalog-install'),
+        btn.getAttribute('data-catalog-id'),
+        btn.getAttribute('data-catalog-enabled') === '1',
+        btn
+      );
+    });
+    document.getElementById('custom-pool-form').addEventListener('submit', handleCustomPoolSubmit);
+
     document.getElementById('brain-mode-select').addEventListener('change', function (e) {
       handleBrainModeChange(e.target.value);
     });

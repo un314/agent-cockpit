@@ -29,6 +29,7 @@ from server.adapters.company_adapter import CompanyAdapter, CompanyAdapterError
 from server.adapters.llm_router import LLMRouter
 from server.adapters.memory_adapter import MemoryAdapter
 from server.chat_engine import AssistantChatEngine
+from server.catalog import build_catalog_view
 from server.config import CommandCenterConfig, DEFAULT_HOST, DEFAULT_PORT, redact_secrets
 from server.db import CommandCenterDB, EventBroker, now_iso
 from server.proactive import ProactiveEngine
@@ -284,6 +285,18 @@ class CommandCenterHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.ctx.antigravity.list_conversations(page_size=page_size))
                 return
 
+            if path == "/api/pools/catalog":
+                try:
+                    catalog = self.ctx.company.get_pool_catalog()
+                    self._send_json(200, {"ok": True, **catalog})
+                except PermissionError as exc:
+                    self._send_error_json(403, str(exc))
+                except ValueError as exc:
+                    self._send_error_json(400, str(exc))
+                except Exception as exc:
+                    self._send_error_json(500, str(exc))
+                return
+
             if path.startswith("/api/attachments/"):
                 raw_name = unquote(path[len("/api/attachments/") :])
                 self._serve_attachment(raw_name)
@@ -493,10 +506,68 @@ class CommandCenterHandler(BaseHTTPRequestHandler):
                 )
                 self.ctx.db.append_event(
                     "pool.toggled",
-                    f"三池开关变更：{res.get('pool')}/{res.get('id')} -> {'ON' if res.get('enabled') else 'OFF'}",
+                    f"算力与渠道开关变更：{res.get('pool')}/{res.get('id')} -> {'ON' if res.get('enabled') else 'OFF'}",
                     actor="user",
                 )
                 self._send_json(200, {"result": res, "pools": self.ctx.company.get_pools()})
+                return
+
+            if path == "/api/pools/add":
+                try:
+                    body = self._read_json_body()
+                    pool = str(body.get("pool") or "").strip()
+                    member_id = str(body.get("id") or body.get("member_id") or "").strip()
+                    label = str(body.get("label") or "").strip()
+                    ecosystem = str(body.get("ecosystem") or "").strip()
+                    role = str(body.get("role") or "").strip()
+                    enabled = bool(body.get("enabled", False))
+                    res = self.ctx.company.add_pool_member(
+                        pool,
+                        member_id,
+                        label,
+                        ecosystem=ecosystem,
+                        role=role,
+                        enabled=enabled,
+                    )
+                    pools = self.ctx.company.get_pools()
+                    catalog = build_catalog_view(pools)
+                    self.ctx.db.append_event(
+                        "pool_updated",
+                        f"新增接入成员：{pool}/{member_id}" + (f"（{label}）" if label else ""),
+                        detail=f"enabled={'true' if enabled else 'false'}",
+                        actor="user",
+                    )
+                    self._send_json(200, {"ok": True, "result": res, "pools": pools, "catalog": catalog})
+                except PermissionError as exc:
+                    self._send_error_json(403, str(exc))
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_error_json(400, str(exc))
+                except Exception as exc:
+                    self._send_error_json(500, str(exc))
+                return
+
+            if path == "/api/pools/remove":
+                try:
+                    body = self._read_json_body()
+                    pool = str(body.get("pool") or "").strip()
+                    member_id = str(body.get("id") or body.get("member_id") or "").strip()
+                    res = self.ctx.company.remove_pool_member(pool, member_id)
+                    pools = self.ctx.company.get_pools()
+                    catalog = build_catalog_view(pools)
+                    self.ctx.db.append_event(
+                        "pool_updated",
+                        f"移除接入成员：{pool}/{member_id}",
+                        actor="user",
+                    )
+                    self._send_json(200, {"ok": True, "result": res, "pools": pools, "catalog": catalog})
+                except PermissionError as exc:
+                    self._send_error_json(403, str(exc))
+                except KeyError as exc:
+                    self._send_error_json(404, str(exc))
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_error_json(400, str(exc))
+                except Exception as exc:
+                    self._send_error_json(500, str(exc))
                 return
 
             if path == "/api/pools/primary":

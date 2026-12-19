@@ -269,6 +269,9 @@
           <div class="view-header">
             <h1 class="view-title" id="heading-fleet">算力与渠道调度</h1>
             <div class="view-header-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-open-catalog">
+                <span class="btn-label">+ 接入平台 / 自定义</span>
+              </button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-fleet-refresh">
                 <span class="btn-icon" data-icon="refresh" aria-hidden="true"></span>
                 <span class="btn-label">刷新状态</span>
@@ -707,6 +710,131 @@
         </button>
       </div>
     </form>
+  </div>
+
+  <!-- Universal Pluggable Platform & Custom Member Modal -->
+  <div
+    class="modal modal-wide"
+    id="pool-catalog-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modal-catalog-title"
+    hidden
+  >
+    <div class="modal-head">
+      <div class="modal-head-copy">
+        <h2 class="modal-title" id="modal-catalog-title">接入平台或自定义成员</h2>
+        <p class="modal-subtitle">按需接入主流模型、CLI 执行工具或消息渠道，未接入项不会污染当前看板</p>
+      </div>
+      <button type="button" class="btn btn-icon-only" id="btn-close-catalog-modal" aria-label="关闭接入弹窗">
+        <span class="btn-icon" data-icon="x" aria-hidden="true"></span>
+      </button>
+    </div>
+
+    <div class="modal-tabs" role="tablist" aria-label="接入方式切换">
+      <button
+        type="button"
+        class="modal-tab is-active"
+        role="tab"
+        aria-selected="true"
+        id="tab-catalog-presets"
+        data-catalog-tab="presets"
+      >
+        主流平台目录
+      </button>
+      <button
+        type="button"
+        class="modal-tab"
+        role="tab"
+        aria-selected="false"
+        id="tab-catalog-custom"
+        data-catalog-tab="custom"
+      >
+        自定义接入
+      </button>
+    </div>
+
+    <div class="modal-body catalog-modal-body">
+      <div id="catalog-modal-error" class="inline-alert is-error" role="alert" hidden></div>
+
+      <!-- Tab 1: Mainstream Platform Catalog -->
+      <div id="catalog-panel-presets" class="catalog-panel" role="tabpanel" aria-labelledby="tab-catalog-presets">
+        <div class="catalog-toolbar">
+          <div class="filter-pills" id="catalog-pool-filters" role="group" aria-label="按维度过滤">
+            <button type="button" class="filter-pill is-active" data-catalog-pool="all">全部</button>
+            <button type="button" class="filter-pill" data-catalog-pool="brains">决策主脑</button>
+            <button type="button" class="filter-pill" data-catalog-pool="hands">执行工具</button>
+            <button type="button" class="filter-pill" data-catalog-pool="channels">通知与接入渠道</button>
+          </div>
+          <label class="search-field catalog-search">
+            <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+            <input
+              type="search"
+              id="catalog-search-input"
+              placeholder="搜索名称、厂商或协议标签…"
+              aria-label="搜索平台目录"
+            >
+          </label>
+        </div>
+
+        <div id="catalog-presets-list" class="catalog-grid"></div>
+      </div>
+
+      <!-- Tab 2: Custom Member -->
+      <form id="custom-pool-form" class="form-grid" role="tabpanel" aria-labelledby="tab-catalog-custom" hidden>
+        <div class="form-row-2">
+          <label class="field">
+            <span class="field-label">接入维度</span>
+            <select id="custom-pool-select" name="pool" required>
+              <option value="brains">决策主脑 (brains)</option>
+              <option value="hands" selected>执行工具 (hands)</option>
+              <option value="channels">通知与接入渠道 (channels)</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">唯一标识 (id)</span>
+            <input
+              type="text"
+              id="custom-pool-id"
+              name="id"
+              required
+              pattern="[a-z0-9][a-z0-9_-]{0,47}"
+              placeholder="小写字母/数字/下划线/短横线，如 my_tool"
+            >
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <label class="field">
+            <span class="field-label">显示名称 (label)</span>
+            <input type="text" id="custom-pool-label" name="label" required placeholder="例如：本地自定义代码助手">
+          </label>
+
+          <label class="field">
+            <span class="field-label">提供方 / 协议 (ecosystem)</span>
+            <input type="text" id="custom-pool-ecosystem" name="ecosystem" placeholder="例如：OpenAI API / CLI / Webhook">
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">职责说明 (role)</span>
+          <textarea id="custom-pool-role" name="role" rows="2" placeholder="说明该平台、模型或渠道承担的职责"></textarea>
+        </label>
+
+        <label class="checkbox-label">
+          <input type="checkbox" id="custom-pool-enabled" name="enabled" checked>
+          <span>接入后立即启用</span>
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-custom-pool">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-custom-pool">
+            <span class="btn-label">确认接入</span>
+          </button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- Toast Container -->
